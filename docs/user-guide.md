@@ -1,0 +1,771 @@
+# xpass User Guide
+
+xpass is a command-line password manager in the spirit of [pass](https://www.passwordstore.org/). Each password lives in its own encrypted file, like in `pass`, but the **file names are encrypted too** (stock `pass` leaves them readable; extensions such as pass-tomb and pass-code can hide them), so nobody who sees your disk or your sync folder can tell which services you have accounts with.
+
+This guide covers everything you need to use it day to day. The deeper documents are:
+
+| Document | Read it for |
+|---|---|
+| [team-setup.md](team-setup.md) | Setting up one store for several people, synced over OneDrive, Dropbox or Syncthing |
+| [agent.md](agent.md) | Unlocking a terminal so you are not asked for the passphrase on every command |
+| [pinentry.md](pinentry.md) | Asking for the passphrase in a separate window |
+| [format.md](format.md) | The exact on-disk format and the threat model |
+
+xpass is early software (pre-1.0). Back up your key and your store (see [Backup and recovery](#11-backup-and-recovery)).
+
+---
+
+## Contents
+
+1. [Install](#1-install)
+2. [Your first store](#2-your-first-store)
+3. [Concepts](#3-concepts)
+4. [Everyday commands](#4-everyday-commands)
+5. [What an entry looks like](#5-what-an-entry-looks-like)
+6. [Profiles and the config file](#6-profiles-and-the-config-file)
+7. [Keys, passphrases and unlocking](#7-keys-passphrases-and-unlocking)
+8. [Using more than one computer](#8-using-more-than-one-computer)
+9. [Changing who can decrypt](#9-changing-who-can-decrypt)
+10. [Safety features](#10-safety-features)
+11. [Backup and recovery](#11-backup-and-recovery)
+12. [Troubleshooting](#12-troubleshooting)
+13. [Platform support](#13-platform-support)
+14. [Reference](#14-reference)
+
+---
+
+## 1. Install
+
+You need Go 1.27.2 or newer.
+
+```bash
+go install github.com/pdvcs/xpass/cmd/xpass@latest
+```
+
+or build from a checkout:
+
+```bash
+git clone https://github.com/pdvcs/xpass.git
+cd xpass
+make build            # same as: go build -o xpass ./cmd/xpass
+sudo mv xpass /usr/local/bin/     # optional
+```
+
+Check it works:
+
+```bash
+xpass version         # for example "xpass v0.1.0"
+```
+
+Optional helpers, depending on what you use:
+
+| For | Install |
+|---|---|
+| The `gpg` backend | GnuPG (`brew install gnupg`, `apt install gnupg`) |
+| Clipboard copy on Linux | `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11). macOS and Windows need nothing |
+| A passphrase window | A pinentry: `brew install pinentry-mac`, `apt install pinentry-gnome3` |
+
+### Shell completion
+
+```bash
+xpass completion zsh  > "${fpath[1]}/_xpass"          # zsh
+xpass completion bash > /etc/bash_completion.d/xpass  # bash (path varies)
+xpass completion fish > ~/.config/fish/completions/xpass.fish
+```
+
+`xpass completion <shell> --help` explains each one.
+
+---
+
+## 2. Your first store
+
+### Create it
+
+```bash
+xpass init
+```
+
+xpass asks you to choose a passphrase (at least 12 characters, entered twice), generates a new key, locks it with that passphrase, and creates an empty store:
+
+```text
+Choose a passphrase (at least 12 characters):
+Repeat passphrase:
+Initialized profile "default" at ~/.local/share/xpass/stores/default
+Store key ID: 3f9a...
+
+Your passphrase-protected key is at ~/Library/Application Support/xpass/keys/default.txt
+Back up that file together with your passphrase. If either is lost, your passwords cannot be recovered.
+Public key (safe to share): age1...
+```
+
+> **Do this now:** copy the key file somewhere safe and make sure you will remember the passphrase. There is no recovery without both.
+
+### Add passwords
+
+```bash
+xpass add shopping/merchant --username john_doe     # you type the password (hidden, twice)
+xpass generate work/chatapp -l 24 -u j.doe@company.com # xpass makes one up
+```
+
+Names are free-form paths. The `/` makes them look like folders in `ls`, nothing more.
+
+### Use them
+
+```bash
+xpass ls                              # your tree of entries
+xpass show shopping/merchant          # print the entry
+xpass show -c shopping/merchant       # copy the password to the clipboard (cleared after 45 seconds)
+xpass pw shopping/merchant            # print only the password
+xpass find shop                       # search by name
+```
+
+```text
+$ xpass ls
+Password Store (default)
+├── shopping
+│   └── merchant
+└── work
+    └── chatapp
+```
+
+On disk those entries are two files with names like `AEYJ5G377U7YDOON...`; nothing readable.
+
+### Try it without touching your real setup
+
+```bash
+xpass -p sandbox init --dir ./sandbox
+xpass -p sandbox generate my/test/password
+xpass -p sandbox ls
+```
+
+A profile named `sandbox` with its store in `./sandbox`. Delete the folder and the profile's key file when you are done (see [Profiles](#6-profiles-and-the-config-file) for where the key lives).
+
+---
+
+## 3. Concepts
+
+**Entry.** One secret, usually a password plus some notes, stored under a name like `work/chatapp`.
+
+**Store.** All the entries of one profile: a folder of encrypted files plus one encrypted key file. Safe to sync or back up as it is.
+
+**Profile.** A named, separate store with its own settings (`-p work`). Use one for personal and one for work, or one to try things out. Profile names use letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+
+**Backend.** What does the encryption:
+
+| Backend | What it is | Choose it when |
+|---|---|---|
+| `age` (default) | Built into xpass. Your key is a file, locked with a passphrase | You want it to just work, on any platform |
+| `gpg` | Runs your `gpg` | You already use GnuPG, or want the key on a smartcard such as a YubiKey |
+
+**Recipient.** A public key that is allowed to decrypt. When xpass encrypts an entry it locks it so that only the holders of the recipients' private keys can open it. Usually you are the only recipient; you add more to share a store between your own computers or with someone else ([section 9](#9-changing-who-can-decrypt)).
+
+**Key file.** For `age`, your private key, protected by your passphrase. Lives outside the store, in xpass's config directory.
+
+**Store key.** A random secret inside the store (encrypted to the recipients) from which the file names and the tamper-proofing are derived. You never handle it; it matters only when you remove a recipient, because that replaces it.
+
+**What is hidden and what is not.** Names, folders and contents are hidden. Visible to anyone with the folder: how many entries you have, how big each is (which roughly tracks password length), roughly how long each name is, and when entries change.
+
+---
+
+## 4. Everyday commands
+
+Every command takes `-p PROFILE` (see [How a profile is chosen](#how-a-profile-is-chosen)). `xpass help COMMAND` shows the built-in help.
+
+Anything that needs your key asks for the passphrase first, unless you have [unlocked the terminal](#unlocking-a-terminal).
+
+### Paths
+
+Entry names are paths such as `work/chatapp`. They must be non-empty UTF-8, at most **128 bytes**, with no control characters, no leading or trailing `/`, no `//`, and no `.` or `..` segments.
+
+### add
+
+Add an entry you type yourself. `insert` works as an alias, for people used to `pass insert`.
+
+```bash
+xpass add PATH [-u USERNAME] [--url URL] [-m] [-f]
+```
+
+- The password is typed **without echo and twice**. Spaces are kept.
+- Pipe it in instead: `echo 'secret' | xpass add PATH`. The passphrase prompt still comes from the terminal.
+- `-m`, `--multiline`: read free text until end of input (Ctrl+D) instead of a single password, for example backup codes.
+- `-u`, `--username` and `--url` add `username:` and `url:` fields ([section 5](#5-what-an-entry-looks-like)). Values must be a single line.
+- If the entry exists you are asked before it is replaced; `-f`, `--force` skips the question (and is needed when there is no terminal at all).
+
+### generate
+
+Make a random password, store it, and show it.
+
+```bash
+xpass generate PATH [-l LENGTH] [--no-symbols] [-u USERNAME] [--url URL] [-c] [-f]
+```
+
+- `-l`, `--length`: 1 to 1024, default 20.
+- Characters: letters, digits and `!@#$%^&*()-_=+`. `--no-symbols` leaves out the symbols for sites that reject them.
+- The password is shown only after it has been saved.
+- `-c`, `--clip` copies it to the clipboard instead of printing it.
+- Existing entries are protected as for `add`.
+
+### show
+
+```bash
+xpass show PATH [--field NAME | --notes] [-c] [--clear-after SECONDS]
+```
+
+- Without options prints the whole entry: the password line, fields and notes.
+- `--field NAME` prints one field's value (case-insensitive). `--field password` prints the first line.
+- `--notes` prints only the notes ([section 5](#5-what-an-entry-looks-like)): every line after the first that is not a field. It fails with `no notes` if there are none, and cannot be combined with `--field` or `-c`.
+- `-c`, `--clip` copies the password, or the field if you also give `--field`, to the clipboard instead of printing it, and clears the clipboard later.
+- `--clear-after N`: seconds before the clipboard is cleared, default 45, `0` to leave it.
+
+Clearing is done by a small background helper, and only if the clipboard still holds what xpass put there, so it never wipes something you copied afterwards. Clipboard history tools can still record the value.
+
+### pw
+
+```bash
+xpass pw PATH [-c] [--clear-after SECONDS]
+```
+
+Prints only the password, the first line of the entry, with no fields or notes. `-c`, `--clip` copies it to the clipboard instead (same clearing as `show`). It is a shortcut for `show --field password`.
+
+### run
+
+Start a program with entries in its environment, without putting them in your shell.
+
+```bash
+xpass run -f app.env -- ./start-app
+xpass run -F -- ./start-app
+xpass run -e APP_DB_PASSWORD=foo-app-dev/db -- ./start-app
+```
+
+`export X="$(xpass pw path)"` leaves the secret in your shell, where every later program inherits it. `run` decrypts the entries and hands them to one program only. On Linux and macOS xpass is replaced by that program, so nothing of xpass (and no copy of the secrets) stays behind; on Windows xpass starts the program, waits, and passes its exit code through.
+
+- The command goes after `--`; `run` refuses to start without it.
+- `-f`, `--file FILE` reads a **mapping file** (see below). It can be repeated; a later file wins over an earlier one.
+- `-e`, `--env NAME=path` gives one mapping on the command line (also `NAME=path#field`). It can be repeated and wins over files.
+- `-F`, `--default-file` is shorthand for `-f ./.xpass.env`. It reads only that file in the **current directory** (parent directories are not searched) and fails if it is missing.
+- `--clean-env` starts the program with an empty environment plus the mapped variables, instead of your current environment.
+
+**`run` never looks for a mapping file by itself.** Running a command in a checkout you do not trust must not decide which secrets get decrypted, so a `.xpass.env` is only read when you pass `-F` (or `-f`). With no `-f`, `-F` or `-e`, `run` fails with `nothing to inject`. If you want it short, use an alias such as `alias xr='xpass run -F --'`.
+
+**The mapping file** has one `NAME=path` per line. It holds paths only, never secrets, so it is safe to commit and share:
+
+```text
+# app.env
+APP_CSRF_SECRET=foo-app-dev/csrf-secret
+APP_DB_PASSWORD=foo-app-dev/db
+APP_DB_USER=foo-app-dev/db#username
+```
+
+- `NAME=path` uses the entry's password (the first line), as `pw` does. `NAME=path#field` uses one `key: value` field (for example `#username`).
+- Blank lines and lines starting with `#` are ignored. Everything after the first `=` is the path: there is no quoting and no variable expansion. Because `#` starts the field name, a path containing `#` cannot be used here.
+- `NAME` must be a valid environment variable name (letters, digits and `_`, not starting with a digit). Using the same name twice in one file is an error.
+
+**Behaviour.** Every entry is decrypted before the program starts. If one is missing or unreadable, or lacks the field, nothing is run and the message names the variable and entry (never a value). A value containing a newline or NUL is refused. Variables you map replace existing ones of the same name. An unlocked terminal ([Unlocking a terminal](#unlocking-a-terminal)) means repeated runs do not ask for the passphrase again.
+
+Keep in mind that a running program's environment can be read by other processes of your user (for example through `/proc` on Linux), and the program can pass it on to its own children.
+
+### ls and find
+
+```bash
+xpass ls
+xpass find TERM... [--tree]
+```
+
+- `ls` prints the tree.
+- `find` lists entries whose path contains **every** term, ignoring case, one path per line (or as a tree with `--tree`). It searches **names only**; it never decrypts entry contents. It exits with status 1 and prints `no entries match "..."` when there is nothing to show.
+
+Both mention objects they could not read, and entries this computer saw earlier that are gone ([section 12](#12-troubleshooting)).
+
+### edit
+
+Open an entry in your editor.
+
+```bash
+xpass edit PATH
+```
+
+- Uses `$VISUAL`, then `$EDITOR`, then `vim` or `vi` (Notepad on Windows). The command is split on spaces; quoting is not supported (`EDITOR="code --wait"` works).
+- If the entry does not exist it is created.
+- The text is written to a private temporary file with a neutral name (`entry.txt`, in `/dev/shm` on Linux) and wiped afterwards. vim and nvim run with no swap, backup, undo or viminfo files; **other editors may keep their own copies**, so check their settings.
+- Nothing is saved if you made no change, if the result is empty (use `rm` to delete), or if the editor fails. If someone else changed the entry while you were editing, the save is refused and you edit again.
+
+### set
+
+Change one field without opening an editor.
+
+```bash
+xpass set PATH FIELD [VALUE]       # set or replace a field
+xpass set PATH FIELD --delete      # remove a field
+xpass set PATH password            # replace the password (first line)
+xpass set PATH --notes < file      # replace all the notes, read from stdin
+xpass set PATH --notes --delete    # remove the notes
+```
+
+- Leave `VALUE` out and xpass asks for it (hidden, twice) or reads one line from a pipe. That keeps it out of your shell history.
+- The **password is never accepted as an argument**.
+- Everything else in the entry, notes included, stays exactly as it was (except with `--notes`, see below). Setting the value it already has changes nothing.
+- The entry must already exist; use `add` to create it.
+
+**Notes.** With `--notes`, `set` works on the notes as a whole: they are read from stdin (type them and press Ctrl+D, or redirect a file), replace all existing notes, and are placed at the end of the entry after the fields. Fields and the password are untouched. Blank lines and indentation are kept; blank lines at the start and end are dropped. No line of the notes may look like a field (`key: value`), because it would then be read back as a field, not as a note; xpass refuses such notes and tells you which line. `--notes --delete` removes the notes.
+
+### rm
+
+```bash
+xpass rm PATH [-f]
+```
+
+Asks for confirmation (`-f` to skip). There is no trash.
+
+### cp and mv
+
+```bash
+xpass cp SOURCE DESTINATION [-f]
+xpass mv SOURCE DESTINATION [-f]
+```
+
+`SOURCE` can be one entry **or a prefix**: `mv work archive/work` moves `work`, `work/mail`, `work/vpn/main` and everything else below `work/` to the same places below `archive/work/`. (`workshop/x` is not below `work/`.)
+
+- Existing destination entries are only overwritten after you confirm (or with `-f`).
+- All destinations are written before any source is removed, so an interruption can leave duplicates but never loses an entry.
+- You cannot copy or move something into itself, and every new name must be valid.
+
+### Unlocking a terminal
+
+```bash
+xpass shell            # start a new shell that stays unlocked until you exit it
+xpass unlock           # or unlock the current shell
+xpass status           # unlocked? until when?
+xpass lock             # lock again   (lock --all: every terminal of yours)
+```
+
+Options for `unlock` and `shell`: `--for DURATION` (lock after this long unused, default `10m`) and `--max DURATION` (lock after this long however much it is used, default `1h`).
+
+A background agent holds the unlocked key and serves **only commands started directly by that shell**. Scripts run by npm, make or cron, and other terminals, are refused and fall back to asking for the passphrase. This is aimed at malware from npm, PyPI and similar packages, which runs as you and tends to hit developers; it cannot be stopped outright, but a fresh `xpass shell` window keeps it away from your unlocked key. For the best isolation run `xpass shell` in a fresh terminal, use it only for passwords, and close it when you are done. What this does and does not stop is spelled out in [agent.md](agent.md). macOS and Linux only; `age` profiles only (gpg has `gpg-agent`).
+
+### Maintenance commands
+
+| Command | Purpose |
+|---|---|
+| `xpass recipients [add\|remove ...]` | List or change who can decrypt ([section 9](#9-changing-who-can-decrypt)) |
+| `xpass rekey` | Replace the store key and re-encrypt everything |
+| `xpass prune` | Delete leftover objects whose names cannot be read (asks first) |
+| `xpass trust-current PATH... \| --all` | Accept an entry that looks rolled back ([section 10](#10-safety-features)) |
+| `xpass version`, `xpass --version` | Print the version |
+
+### How a profile is chosen
+
+1. `-p NAME` if given.
+2. Otherwise `default_profile` from the config file.
+3. Otherwise the only profile, if exactly one exists.
+4. Otherwise `default`.
+
+`init` is stricter: it uses `-p NAME` or `default`, never an existing profile, so it cannot overwrite one by accident.
+
+---
+
+## 5. What an entry looks like
+
+An entry is plain text:
+
+```text
+hunter2
+username: bob
+url: https://bank.example/login
+Memorable word: blue
+Backup codes are in the safe.
+```
+
+- **Line 1 is the password**, always.
+- A **field** is a later line of the form `key: value`. The key is a letter followed by letters, digits, `_` or `-` (no spaces), and the colon must be followed by a space. Keys are case-insensitive; if a key appears twice, the first one counts.
+- Everything else is a **note**. In the example above, `username` and `url` are fields, while `Memorable word: blue` is a note, because a key cannot contain a space (`memorable: blue` would be a field). Lines such as `https://example.com` or `username:bob` (no space after the colon) are notes too.
+
+xpass never rewrites notes except when you ask: `set` and `edit` leave them as they were, `show --notes` prints just the notes, and `set --notes` replaces them as a block.
+
+Fields are what `--field`, `set`, `--username` and `--url` work with:
+
+```bash
+xpass show bank --field username
+xpass show bank --field url -c        # copy it
+xpass set  bank username alice
+```
+
+---
+
+## 6. Profiles and the config file
+
+### Where things live
+
+| What | Where |
+|---|---|
+| Config file | `config.toml` in the config directory |
+| Key files | `keys/<profile>.txt` in the config directory |
+| Local state | `state/<profile>.json` in the config directory |
+| Stores | `<data home>/xpass/stores/<profile>` unless you chose `--dir` |
+
+The **config directory** is `~/Library/Application Support/xpass` on macOS, `$XDG_CONFIG_HOME/xpass` (default `~/.config/xpass`) on Linux, and `%AppData%\xpass` on Windows. The **data home** is `$XDG_DATA_HOME` or `~/.local/share` on macOS and Linux, and `%LocalAppData%` on Windows.
+
+Only the store (the data directory) is meant to be synced or copied around. Keys and state stay on the computer.
+
+### Creating profiles
+
+```bash
+xpass init                                   # profile "default", age, new key
+xpass -p work init -d ~/work-passwords       # another profile, in a folder you choose
+xpass -p work init -b gpg you@example.com    # a gpg profile (recipients are required)
+xpass init age1...                           # use an age key you already have
+xpass -p work keygen                         # only make a key, no store yet
+xpass -p work join -d ~/Sync/work age1... age1...   # connect to a store that already exists
+```
+
+- `-b`, `--backend` is `age` (the default) or `gpg`. `-b gpg` needs at least one recipient: a key ID or email address.
+- With an `age1...` recipient xpass does **not** create a key. Put the matching identity (either the plain output of `age-keygen`, or a passphrase-protected file) at the key path `init` prints.
+- `--dir` accepts `~` and `~/path`.
+- `keygen` creates the passphrase-protected key for the profile name (`keys/<profile>.txt`) and prints its public key (`age1...`), without creating a store or a profile. It refuses to overwrite an existing key file. Use it when someone else will create the store, or to get a public key to hand out; then use `init` (if you create the store) or `join` (if it already exists) with the same `-p` name. If the key file is already there, `init` with recipients uses it and says so.
+- `join RECIPIENT... --dir DIR` creates a profile for a store that already exists, such as a synced folder. List every recipient of the store, your own public key included. It opens the store once (asking for your passphrase) to check that your key is in the list and can decrypt, then writes the profile with the store key's ID (`key_id`) and prints it. Compare that ID with the one `init` printed for the store's creator: if they differ, you are looking at a different store. It fails, and creates no profile, if there is no store at `DIR` yet (a sync may still be running), if your key is not in the list, or if the store cannot be opened with your key. `-b gpg` works the same way without the key file steps.
+- `init` refuses when the profile, the target folder's store, or the key file already exist, and cleans up if anything fails.
+
+### The config file
+
+You can edit `config.toml` by hand. xpass rewrites it atomically and locks it, so several xpass processes do not lose each other's changes.
+
+```toml
+version = 1
+default_profile = "work"        # used when -p is not given
+prompt = "terminal"             # terminal | auto | pinentry   (see pinentry.md)
+pinentry_program = ""           # optional path to a pinentry
+
+[profiles.default]
+backend    = "age"                              # age | gpg
+recipients = ["age1..."]                        # age public keys, or gpg key IDs / emails
+data_dir   = "/Users/you/.local/share/xpass/stores/default"
+
+[profiles.work]
+backend     = "gpg"
+recipients  = ["you@work.example"]
+data_dir    = "~/work-passwords"                # ~ and ~/... are expanded
+gpg_program = "/opt/homebrew/bin/gpg"           # optional: which gpg to run
+
+# Written by xpass, normally left alone:
+# key_id      = "..."   fingerprint of the store key, recorded on first use
+# next_key_id = "..."   present only while a key rotation is in progress
+```
+
+A `config.toml` written by a newer xpass (`version` higher than this one understands) is refused rather than misread. A broken file makes commands fail with a message naming the file; `xpass version` and `help` still work.
+
+---
+
+## 7. Keys, passphrases and unlocking
+
+### The key file
+
+With `age`, `init` creates a private key and stores it **encrypted with your passphrase** (scrypt) in `keys/<profile>.txt`. Each time xpass needs to decrypt it asks for the passphrase, decrypts the key in memory, and forgets it when the command ends. Details:
+
+- The passphrase must be at least 12 characters when you set it. The key file can be copied around, so a short one could be guessed offline. Use a long phrase.
+- xpass does **not** store the key in the OS keychain or behind Touch ID, on purpose: anything in the keychain that the OS hands out silently can be read silently by any program running as you.
+- You can use a key you made with `age-keygen`: see [Creating profiles](#creating-profiles).
+
+### Not typing the passphrase every time
+
+Use `xpass shell` or `xpass unlock` ([section 4](#unlocking-a-terminal), [agent.md](agent.md)).
+
+### Typing it somewhere safer than the terminal
+
+Set `prompt = "pinentry"` in `config.toml` and passphrases are asked for in a separate window (`pinentry-mac`, GNOME, Qt, ...) whose text says exactly which command wants it. Programs in your terminal cannot read what you type or imitate the prompt. `auto` falls back to the terminal when there is no desktop. See [pinentry.md](pinentry.md).
+
+### Using gpg
+
+```bash
+xpass init -b gpg you@example.com
+```
+
+xpass runs your `gpg`, so `gpg-agent`, pinentry and smartcards behave as you have configured them (`default-cache-ttl` and `max-cache-ttl` in `gpg-agent.conf` control how long the key stays unlocked).
+
+- Recipients you list are trusted (`--trust-model always`): keys you imported but never signed work.
+- To use a particular binary, set `gpg_program` on the profile.
+- For the strongest setup keep the decryption subkey on a YubiKey with a touch policy (`ykman openpgp keys set-touch dec on`). Every command decrypts twice (the store key, then the entry), so the `cached` touch policy is more pleasant than `on`.
+- On macOS, `pinentry-mac` can offer to save the passphrase in the Keychain. Leave that off: a saved passphrase lets any program running as you decrypt without asking.
+- Protection against tampered files works the same as with `age`.
+
+---
+
+## 8. Using more than one computer
+
+### Syncing the store
+
+The store is a plain folder (`data_dir`). Put it in iCloud Drive, Dropbox, Syncthing or a Git repository, or copy it by hand. Because every entry is its own file with a stable name, two computers editing *different* entries never conflict.
+
+- Ignore `.xpass.lock` and `.xpass.write.lock` in the folder; they are empty lock files.
+- Do not sync the config directory. It holds your key file and per-computer state.
+- If a sync tool makes a "conflicted copy" of an entry, the copy has a name xpass cannot read: `ls` warns about it. Decide which version to keep, then run `xpass prune` to delete the unreadable one.
+- xpass's locking is local to one computer. Two computers writing the same entry at the same time is up to your sync tool; xpass will catch any rolled-back or substituted version later ([section 10](#10-safety-features)).
+
+### Adding a second computer
+
+You have two choices.
+
+**A. Copy the same key (simplest).** The key file is protected by your passphrase, so copying it is fine.
+
+1. Copy the store folder to the new computer.
+2. Copy `keys/<profile>.txt` into the new computer's config directory, under `keys/`.
+3. Create `config.toml` there:
+
+   ```toml
+   version = 1
+
+   [profiles.default]
+   backend    = "age"
+   recipients = ["age1..."]            # your public key, as printed by init, or see `xpass recipients`
+   data_dir   = "/path/to/the/copied/store"
+   ```
+
+4. `xpass ls` and enter the same passphrase.
+
+**B. Give each computer its own key (recommended).** Then you can later cut off one computer without changing keys everywhere ([section 9](#9-changing-who-can-decrypt)).
+
+1. On the **new** computer, make a key:
+
+   ```bash
+   xpass keygen
+   ```
+
+   Note the `Public key (safe to share): age1...` it prints.
+2. On the **first** computer, let that key decrypt:
+
+   ```bash
+   xpass recipients add age1...        # the new computer's public key
+   ```
+
+3. Get the store folder to the new computer (sync or copy), after step 2 has finished.
+4. On the new computer, connect to it, listing every recipient of the store (including the new public key):
+
+   ```bash
+   xpass join --dir /path/to/the/synced/store age1...FIRST age1...NEW
+   ```
+
+   It asks for the new computer's own passphrase, records the store key's fingerprint (`key_id`) in `config.toml`, and prints it.
+
+### Keeping computers consistent
+
+Each computer remembers the recipient list in **its own** `config.toml`, and uses it when it writes. So after you change recipients on one computer:
+
+- **Added a recipient:** run `xpass recipients add NEWKEY` on the other computers too. It updates that computer's list and re-encrypts every entry for it, without changing the store key. Until you do, entries that computer writes cannot be read by the new recipient.
+- **Removed a recipient:** that rotated the store key. The other computers' next command stops with `the store key in ... does not match the one recorded`. If you know a rotation happened, edit `config.toml`: delete the `key_id = ...` line of the profile, and delete the removed key from `recipients`. The next command records the new key. **Only do this when you expect it**; the same message is what a swapped key file would cause.
+
+---
+
+## 9. Changing who can decrypt
+
+```bash
+xpass recipients                       # list
+xpass recipients add RECIPIENT...      # let them decrypt everything
+xpass recipients remove RECIPIENT...   # stop encrypting to them, and rotate the store key
+xpass rekey                            # rotate the store key, same recipients
+xpass prune                            # clear leftovers of an interrupted change
+```
+
+`recipients add` re-encrypts every entry for the larger list. Names do not change.
+
+`recipients remove` re-encrypts every entry for the smaller list **and replaces the store key**, which changes every entry's file name and authentication key. The removed party then cannot read anything written from now on and cannot forge entries, even if they kept an old copy of the key file. They **can** still read any copy of the store they already have (a backup, sync history), so change the passwords that matter. Because every file name changes, sync tools will see the whole store replaced.
+
+Safeguards:
+
+- Everything is read and checked first; if any entry is damaged nothing is changed.
+- A change that would leave **you** unable to decrypt is refused.
+- There is a single commit point. If the process is interrupted, either the old state or the complete new state is in place; run `xpass rekey` to finish and `xpass prune` to clear leftovers.
+- Every one of these asks for confirmation (`-f` to skip), and they wait for other xpass commands on the store to finish. An open `edit` session counts, and you are told if one is holding things up.
+
+`age` recipients must be `age1...` X25519 public keys. For gpg, use key IDs or email addresses.
+
+---
+
+## 10. Safety features
+
+You do not have to do anything to get these; this is what to expect.
+
+**Tamper detection.** Every entry is authenticated together with its name. Someone with write access to your synced folder cannot swap two entries, plant a new one, or edit one without xpass noticing. You get `entry failed its integrity check` instead of a wrong password.
+
+**Rollback detection.** Every entry also has a version counter, and each computer remembers (outside the synced folder) the newest version of each entry it has seen. If an older copy is put back, or a deleted entry reappears, xpass refuses it:
+
+```text
+bank: this version (1) is older than the newest this machine has seen (2). It may have been put back by someone with access to the store folder. If that is expected (for example you restored a backup), run `xpass trust-current bank`
+```
+
+Run `xpass trust-current PATH` to accept it on purpose (`--all` for everything, after confirmation). It only accepts authentic entries. This protects entries **this computer has seen before**; a computer that never read an entry cannot know it was swapped.
+
+**Key pinning.** On first use each computer records the store key's fingerprint. If the key file in the store is later replaced, xpass refuses to continue.
+
+**Crash safety.** Entries and the config are written to a temporary file and renamed into place, so an interruption leaves the old or the new content, never half of one.
+
+**No accidental overwrites.** `add`, `generate`, `cp` and `mv` ask before replacing, `rm` asks before deleting, and writes fail if the entry changed under you.
+
+**Concurrent use.** Several terminals can use a store at once. Maintenance (`recipients add/remove`, `rekey`) waits for them and keeps new ones out.
+
+**Private files.** Keys and entries are created readable by you only. xpass warns if the store folder itself is open to other users.
+
+**What none of this does:** protect against malware running as you with full access to your session, against someone who learns your passphrase and has your key file, or against what a removed recipient already copied. These limits are not specific to xpass: `pass` and other file-based password managers have them too, and some (such as detecting swapped or rolled-back entries) xpass narrows where `pass` does nothing. [format.md](format.md) has the full threat model and a [side-by-side comparison with pass](format.md#how-this-compares-with-pass).
+
+---
+
+## 11. Backup and recovery
+
+What to keep:
+
+1. **The key file** (`keys/<profile>.txt`) and **your passphrase**. Without both, the passwords cannot be recovered; there is no reset. Keep the passphrase somewhere other than the key file (memory, a sealed note).
+2. **The store folder.** It is safe to back up anywhere: it contains nothing readable without the key.
+3. Optionally `config.toml`, to save re-typing profile settings. It holds no secrets (public keys, paths and a fingerprint).
+
+For `gpg` profiles, back up your GnuPG key the way you normally would.
+
+To restore on a new computer, follow [Adding a second computer](#adding-a-second-computer), option A, with the backed-up key file and store.
+
+If a rolled-back warning appears after you restore an older copy of the store, that is intended; accept it with `xpass trust-current --all`.
+
+---
+
+## 12. Troubleshooting
+
+Messages are shown in part; look for the key words.
+
+### Starting out
+
+| Message | Meaning and fix |
+|---|---|
+| `profile "default" not found` | No such profile yet. Run `xpass init`, or pick one with `-p`. |
+| `profile "X" already exists; use -p to choose another name` | `init` never overwrites. Use a new name. |
+| `a store already exists at DIR; refusing to overwrite it` | That folder already holds a store. Choose another `--dir`. |
+| `key file ... already exists` | A leftover key for that name. Move it away or use another profile name. |
+| `a terminal is required to read the passphrase` | There is no terminal. Run it from one, or use `prompt = "pinentry"`. |
+| `incorrect passphrase or corrupted key file` | Wrong passphrase, or the key file was damaged. |
+| `age key file for profile "X" not found at ...` | The key is missing from `keys/`. Restore it from your backup. |
+
+### While using a store
+
+| Message | Meaning and fix |
+|---|---|
+| `entry not found` | No entry with that name. `xpass find` can help. |
+| `entry failed its integrity check` | The file was changed, moved or not written by this store. Restore that entry from a backup. |
+| `... older than the newest this machine has seen` / `... reappeared` | Rollback detection. If expected: `xpass trust-current PATH`. |
+| `warning: N object(s) could not be read and were skipped` | Files in the store xpass cannot read: conflict copies, damaged files, leftovers of an interrupted rotation. Check, then `xpass prune`. |
+| `warning: N entry seen before on this machine is no longer in the store` | It was deleted on another computer, or removed by someone with access to the folder. Shown once. |
+| `X was changed by someone else in the meantime; nothing was written` | Another terminal or computer changed it. Run the command again. |
+| `another xpass process is using this store (an edit session or a key change?)` | A maintenance command is waiting for, or blocked by, another xpass command. Finish or close the other one. |
+| `warning: DIR is accessible by other users` | `chmod 700 DIR`. |
+| `path is too long` / `path must not ...` | See [Paths](#paths). |
+| `already exists; use --force to overwrite it` | There was no terminal to ask on. Add `--force`. |
+| `this needs confirmation; use --force when there is no terminal` | Same, for `recipients`, `rekey`, `prune`. |
+
+### Keys and recipients
+
+| Message | Meaning and fix |
+|---|---|
+| `the store key in DIR does not match the one recorded for profile ...` | The key file in the store is not the one this computer pinned. If you rotated the key on another computer, delete `key_id` from the profile in `config.toml` ([section 8](#keeping-computers-consistent)). If you did not, treat it as tampering. |
+| `the new recipients do not include a key you hold` | The change would lock you out. Include a key you can use. |
+| `a store needs at least one recipient` | You cannot remove everyone. |
+| `this store uses an older, incompatible xpass format` | Created by a development version. Create a new store with `xpass init`. |
+| `unsupported store format; was it created by a newer xpass?` | Upgrade xpass. |
+| `no store found at DIR` (from `join`) | The folder has no `.xpass_key.enc`. Check the path, or wait for the sync to finish. |
+| `your public key ... is not in the recipient list` (from `join`) | You left your own key out of the list. Add it (and ask a member to run `xpass recipients add` for it if the store was made without it). |
+| `cannot open the store at DIR with this key` (from `join`) | The store is not encrypted to your key yet. Ask a member to run `xpass recipients add` with your public key, wait for the sync, and try again. |
+| `invalid recipient ...: only age X25519 public keys (age1...) are supported` | Give an `age1...` key. |
+
+### gpg, clipboard, editor
+
+| Message | Meaning and fix |
+|---|---|
+| `"gpg" not found: install GnuPG or set gpg_program` | Install GnuPG, or set `gpg_program` on the profile. |
+| `gpg encrypt failed ...` | The message carries gpg's own explanation, usually an unknown recipient or a missing key. |
+| `no clipboard tool found: install wl-clipboard ... or xclip/xsel` | Linux needs one of those for `-c`. |
+| `editor ... failed` | Your editor exited with an error; nothing was saved. |
+
+### Unlocking and the passphrase window
+
+| Message | Meaning and fix |
+|---|---|
+| `unlocking a terminal is not supported on this platform` | Windows and the BSDs; xpass keeps asking. |
+| `profile "X" uses gpg, which has its own agent` | Use `gpg-agent`'s cache. |
+| `the key file ... is not protected by a passphrase, so there is nothing to unlock` | Plain `age-keygen` key; there is no passphrase to cache. |
+| Asked for the passphrase although unlocked | Only commands started **directly** by the unlocked shell are served: not scripts, `make`, `xargs` or other terminals. See [agent.md](agent.md). |
+| `prompt = "pinentry" is set but no pinentry program was found` | Install one or set `pinentry_program` ([pinentry.md](pinentry.md)). |
+| `passphrase entry cancelled` / `timed out` | You closed the window or it timed out. xpass does not fall back to the terminal after this. |
+
+---
+
+## 13. Platform support
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Store, `age` and `gpg` backends, all commands | Tested | Built and unit-tested; day-to-day use less exercised | Builds; not run |
+| `xpass unlock` / `shell` | Tested | Implemented; **not yet run on Linux** | Not supported |
+| Clipboard | `pbcopy`, tested | `wl-clipboard`, `xclip`, `xsel`; not run | PowerShell; not run |
+| Passphrase window (pinentry) | `pinentry-mac`, tested | Same code; not run | Gpg4win's `pinentry-basic`; not run |
+| File permission checks | Yes | Yes | Skipped |
+
+Where something is "not run", the code is shared with macOS and covered by tests that do not need that platform, but nobody has tried it there yet.
+
+---
+
+## 14. Reference
+
+### Command summary
+
+| Command | Does |
+|---|---|
+| `init [recipients...] [-b age\|gpg] [-d DIR]` | Create a profile and its store |
+| `add PATH [-u] [--url] [-m] [-f]` | Add an entry you type |
+| `generate PATH [-l N] [--no-symbols] [-u] [--url] [-c] [-f]` | Add a random password |
+| `show PATH [--field NAME] [-c] [--clear-after N]` | Print or copy an entry or field |
+| `pw PATH [-c] [--clear-after N]` | Print or copy just the password |
+| `run [-f FILE]... [-F] [-e NAME=path]... [--clean-env] -- CMD...` | Run a command with entries as environment variables |
+| `ls` | List entries as a tree |
+| `find TERM... [--tree]` | Find entries by name |
+| `edit PATH` | Edit in your editor |
+| `set PATH FIELD [VALUE] [--delete]` | Change one field |
+| `set PATH --notes [--delete]` | Replace (from stdin) or remove the notes |
+| `rm PATH [-f]` | Delete an entry |
+| `cp SRC DST [-f]` / `mv SRC DST [-f]` | Copy or move an entry or prefix |
+| `recipients [add\|remove ...]` | List or change recipients |
+| `keygen` | Create a key for a profile, no store |
+| `join RECIPIENT... -d DIR [-b age\|gpg]` | Create a profile for an existing store |
+| `rekey` | Rotate the store key |
+| `prune` | Delete unreadable leftover objects |
+| `trust-current PATH... \| --all` | Accept rolled-back entries on purpose |
+| `unlock`, `shell`, `lock`, `status` | Per-terminal unlock |
+| `version`, `completion`, `help` | Housekeeping |
+
+Global flags: `-p, --profile NAME`, `-h, --help`, `-v, --version`.
+
+### Exit status
+
+`0` success. `1` any error, including `find` with no match and a declined confirmation. `xpass shell` exits with the status of the shell it ran.
+
+### Limits
+
+| | |
+|---|---|
+| Entry name | 128 bytes, valid UTF-8 |
+| Generated password | 1 to 1024 characters |
+| New passphrase | at least 12 characters |
+| Entry size | read back up to 16 MiB |
+
+### Files xpass creates
+
+| Where | What |
+|---|---|
+| Config directory | `config.toml`, `.config.lock`, `keys/<profile>.txt`, `state/<profile>.json` (+ `.lock`) |
+| Store folder | `.xpass_key.enc`, `objects/` (one file per entry), `.xpass.lock`, `.xpass.write.lock` |
+| Temporary | `xpass-edit-*` directory during `edit` (wiped), agent sockets while a terminal is unlocked |
+
+Agent sockets are in `$XDG_RUNTIME_DIR/xpass`, else the user cache directory's `xpass/agent`, else `$TMPDIR/xpass-<uid>`; always in a directory only you can enter.
+
+### Environment variables xpass reads
+
+| Variable | Used for |
+|---|---|
+| `VISUAL`, `EDITOR` | `edit` |
+| `SHELL` | `xpass shell` (falls back to `/bin/sh`) |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, `HOME`, `APPDATA`, `LocalAppData` | Locations |
+| `GNUPGHOME` | Finding `gpg-agent.conf` for the pinentry, and gpg itself |
+| `LC_CTYPE` | Passed to pinentry |
+| `DISPLAY`, `WAYLAND_DISPLAY`, `SSH_CONNECTION`, `SSH_TTY` | `prompt = "auto"` decides whether a window is possible |
+
+xpass sets `XPASS_SHELL=<profile>` inside `xpass shell`. There is deliberately **no** variable or flag to change how the passphrase is asked for: whatever program runs xpass could set it.

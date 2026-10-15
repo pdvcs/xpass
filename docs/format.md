@@ -1,0 +1,165 @@
+# xpass store format (version 1) and threat model
+
+## Layout
+
+```
+<data_dir>/
+  .xpass_key.enc      the store key, encrypted by the backend
+  objects/
+    <filename>        one file per entry
+```
+
+Local, per-machine state is kept outside the data directory:
+
+- `<config dir>/xpass/config.toml`: profiles, including `key_id` (see below).
+- `<config dir>/xpass/keys/<profile>.txt`: the age identity, protected by a passphrase (age backend).
+
+## Keys
+
+The store key is 32 random bytes (`master`). `.xpass_key.enc` is the backend encryption of `0x01 || master`.
+
+Four values are derived with HKDF-SHA256 (expand only, since `master` is uniformly random), each with its own `info` string, so no key is used for two purposes:
+
+| Derived value | info | Use |
+|---|---|---|
+| `nameKey` | `xpass v1 filename aead` | AES-256-GCM key for filenames |
+| `nonceKey` | `xpass v1 filename nonce` | HMAC-SHA256 key for the filename nonce |
+| `macKey` | `xpass v1 entry mac` | HMAC-SHA256 key authenticating entries |
+| `key_id` (16 bytes, hex) | `xpass v1 key id` | public fingerprint of the store key |
+
+## Filenames
+
+```
+nonce    = HMAC-SHA256(nonceKey, path)[:12]
+filename = base32(0x01 || nonce || AES-GCM(nameKey, nonce, path, aad = 0x01))   (no padding)
+```
+
+Names are deterministic: the same path always gives the same filename, so devices that sync the directory never create two files for one entry. Paths are limited to 128 bytes so the filename stays under 255 bytes.
+
+Valid paths are non-empty UTF-8 with no control characters, no leading, trailing or doubled `/`, and no `.` or `..` segments.
+
+## Entries
+
+The file holds `backend.Encrypt(envelope)`, where the envelope (version 2) is
+
+```
+0x02 || counter (uint64, big endian) || mac (32 bytes) || data
+mac = HMAC-SHA256(macKey, "xpass-entry-v2\0" || len(path) as uint64 BE || path || counter as uint64 BE || data)
+```
+
+The backend encrypts to public recipients, so anyone with write access could produce a file the backend accepts. Only someone holding the store key can produce a valid `mac`. `Get` recomputes it for the requested path, so a forged entry, an entry moved to a different path, or an entry whose counter was changed is rejected.
+
+The counter increases with every write of the entry. See "Rollback protection" below.
+
+Version 1 envelopes (`0x01 || mac || data`, MAC over path and data only, domain string `xpass-entry-v1`) are still read, as counter 0, and are rewritten as version 2 the next time the entry is written.
+
+## Files in the data directory
+
+Besides `.xpass_key.enc` and `objects/`, the directory holds two empty lock files, `.xpass.lock` and `.xpass.write.lock`. They are not synced state and can be ignored by sync tools.
+
+## Locking
+
+Locks are advisory file locks (`flock` on Unix, `LockFileEx` on Windows) and only coordinate processes on one machine.
+
+- `.xpass.lock` is held **shared** by every normal command for its whole run, and **exclusive** by maintenance (`recipients add/remove`, `rekey`), which therefore waits for running commands and keeps new ones out.
+- `.xpass.write.lock` is held exclusively for the moment of each write or delete, which makes the compare-and-swap in `SetIf` atomic. A write is conditional on the *version* of the entry (a hash of its file) read earlier; `edit`, `add`, `generate`, `cp` and `mv` use it so that a change made in between is reported instead of overwritten.
+- `Init` creates `.xpass_key.enc` only if it does not exist (hard link from a temp file), so two racing `init`s cannot replace each other's key.
+- `config.toml` is updated through a locked read-modify-write (`<config dir>/.config.lock`).
+
+## Changing recipients and rotating the store key
+
+`Reencrypt` (used by `recipients add/remove` and `rekey`) runs under the exclusive lock:
+
+1. Read and verify every entry. Any failure aborts with nothing changed.
+2. Encrypt the key file for the new recipients and test-decrypt it, so the change cannot lock out the person running it.
+3. `BeforeWrite` hook: the CLI saves the new recipient list to the config (only now, so a refused change never touches it).
+4. Write every entry for the new recipients. When rotating, the names are new, so these are new files next to the old ones.
+5. `BeforeCommit` hook: when rotating, the CLI records `next_key_id` in the config, so either key is accepted from here on.
+6. **Commit point:** atomically replace `.xpass_key.enc`. Before it the old state is complete and readable; after it the new one is.
+7. When rotating, delete the old objects. After an interruption they remain as unreadable objects; `List` reports them and `prune` removes them.
+8. The CLI promotes `next_key_id` to `key_id`.
+
+Adding a recipient keeps the store key (names do not change). Removing one rotates it: a former recipient who kept the old key file could otherwise still derive filenames and compute entry MACs. Rotation does not make data they already copied unreadable.
+
+## Rollback protection
+
+Each write of an entry carries a counter, one more than the highest of (a) the counter in the file being replaced and (b) the highest this machine has seen for that entry. Reading the current file first is what keeps two devices from issuing numbers below each other's.
+
+Each machine keeps, **outside the synced store**, `<config dir>/xpass/state/<profile>.json`: for every entry, keyed by its encrypted filename, the highest counter seen and whether the entry was seen deleted. The file is tied to the store key's ID and starts afresh if the key changes. Every read compares the counter in the file with this record:
+
+- lower than the record: refused as a **rollback** (an older authentic copy was put back);
+- equal to the record of a **deleted** entry: refused (a deleted entry reappeared);
+- higher: accepted, and the record is raised.
+
+`xpass ls` and `find` also report entries recorded here that are no longer in the store (deleted on another device, or removed by someone with write access) once, and record them as deleted so a copy that comes back is refused. `xpass trust-current` accepts the version in the store now, for example after restoring a backup on purpose.
+
+Rotating the store key (`recipients remove`, `rekey`) rewrites every entry with counter + 1, moves the records to the new filenames, and carries the deletion records across.
+
+Limits:
+
+- Only what **this machine has seen** is protected. A device that has never read an entry cannot tell that an older version was swapped in, and a brand-new device trusts what it finds first.
+- A deletion made on another device is noticed, not prevented, and cannot be told apart from an attacker deleting the file; it is reported once.
+- Two devices that create the same path independently while out of sync can make one of them see the other's entry as a rollback or reappearance. `trust-current` resolves it.
+- The record is local state. Someone who can edit it (that is, who already runs code as you) can lower it.
+- The records are keyed by encrypted filename, so they add no name information beyond what the store folder already shows.
+
+## Entry contents
+
+What the store encrypts is opaque to the store, but xpass gives it a convention (implemented in `internal/entry`) so that fields can be read back reliably. It is a convention on the decrypted text, not part of the cryptographic format, and it works for entries written by earlier versions.
+
+- **Line 1 is the password**, always, even if it looks like a field.
+- **Field lines** have the form `key: value`: a key made of a letter followed by letters, digits, `_` or `-`; a colon; then a space or tab (or nothing, for an empty value). Keys are case-insensitive, values are trimmed, and if a key appears twice the first occurrence wins.
+- **Everything else is a note.** Lines such as `https://example.com`, `username:bob` (no space) or indented text are notes. Notes are preserved exactly when xpass rewrites an entry.
+- The CLI writes `username` and `url`. Values it writes must be a single line with no control characters, because a line break would let a value inject extra fields.
+- Line endings are normalised to `\n` and a final newline is ensured when an entry is rewritten.
+
+`xpass show --notes` prints the note lines (everything after line 1 that is not a field, in order). `xpass set PATH --notes` replaces all note lines with new ones appended after the fields, and refuses text in which a line would read as a field, so that what is written is what `--notes` reads back; `--notes --delete` removes them.
+
+`xpass show --field NAME` prints one field; `--field password` is the first line. `xpass set PATH FIELD [VALUE]` sets, replaces or (with `--delete`) removes one field, and `set PATH password` replaces the first line; each touches only that line and writes with a version check like `edit`.
+
+## What is and is not protected
+
+**Most of the limits below are not specific to xpass.** Any password manager that keeps its data in files on a computer you use, and moves them between computers through something you do not fully control, has them. That includes `pass(1)`, the tool xpass is modelled on, and other file-based managers. xpass narrows some of them and cannot remove the rest. The comparison table at the end of this section puts each limit next to what `pass` does, so you can see which are inherent and which xpass improves.
+
+Defended against:
+
+- **Someone reading the disk or a sync provider's copy.** Entry contents and path names are encrypted. Nothing is readable without the age identity (and its passphrase) or the gpg key.
+- **Planting or swapping entries.** Detected by the entry MAC.
+- **Replacing `.xpass_key.enc`.** A substitute key has a different `key_id`. Each profile records the `key_id` on first use in the local config, which is not synced, and later loads refuse a mismatch. The first load on a new machine trusts what it sees.
+
+Not defended against (each of these applies to `pass` too, as the table shows):
+
+- **Malware running as you.** It can wait for you to enter the passphrase, replace the `xpass` binary, or read your terminal. xpass does not use the OS keyring or biometrics because any same-user process could read what they unlock.
+- **A removed recipient's old copies.** Rotating the key stops them reading or forging anything new, not anything they already have.
+- **Rollback of what this machine has not seen.** See "Rollback protection" for exactly what is and is not caught.
+- **Deletion.** Anyone with write access can delete entries or the whole store. Keep a backup.
+- **Metadata.** The number of entries, the size of each entry file (which tracks password length), the length of each path (the filename is `len(path) + 29` bytes before base32 encoding), and modification times are visible. Names and directory structure are not.
+
+### How this compares with pass
+
+`pass` encrypts each password with GPG and keeps the files in a directory (often a Git repository). The table says what each tool does about the same threat. "Stock `pass`" means `pass` on its own; it has an ecosystem of extensions, and some of them change the picture for names (see the notes after the table). Where it says "not detected by pass itself", pass can still be combined with other measures such as signed Git commits; the point is that the tool alone does not do it.
+
+| Threat | `pass(1)` | xpass |
+|---|---|---|
+| Someone reads your disk, backup or sync folder | Contents are encrypted. In stock pass **file and folder names are not**, so the list of services you use is visible. Extensions can hide them (see below) | Contents **and names** are encrypted, always |
+| Number of entries, entry sizes, modification times | Visible | Visible (same) |
+| Someone with write access plants or swaps entries | Not detected by pass itself: GPG encrypts to a public key, so anyone can create a valid-looking `.gpg` file, and nothing ties a file to its name. (pass can verify signatures on its recipient list and you can sign Git commits, but entries are not authenticated individually.) | Detected: each entry is authenticated together with its name |
+| Someone with write access puts back an old version of an entry | Not detected by pass itself; Git history lets you notice if you look | Detected for entries this computer has already seen, see "Rollback protection" |
+| A computer that has never seen an entry, or a new computer | Nothing to detect with | Cannot detect either (the limit stated under "Rollback protection") |
+| Someone with write access deletes entries or the store | Possible; Git history or a backup recovers | Possible; noticed once on computers that had seen the entry; a backup recovers |
+| Malware running as you | Can use `gpg-agent`'s cached passphrase from any process of yours for as long as it is cached, and can imitate or watch a terminal passphrase prompt | Same class of limit. The per-terminal unlock narrows who can use a cached passphrase to commands started by the unlocked shell (see [agent.md](agent.md)), but code running inside that shell, or a replaced `xpass` binary, still wins |
+| A removed recipient who kept an old copy | Re-encrypting for the new recipients does not change what the old key can read in older copies or in Git history | Same for anything copied before removal; removal additionally rotates the store key so they cannot derive new names or forge entries |
+| Weak or leaked passphrase / private key | Same | Same |
+
+**Hiding names in pass.** Stock pass does not encrypt names, and its own documentation says so; the community has worked around it with extensions. Two that are documented in their READMEs:
+
+- [pass-tomb](https://github.com/roddhjav/pass-tomb) keeps the whole password tree inside an encrypted Tomb volume, opened with `pass open` and closed with `pass close`. Names are hidden **while the volume is closed**; while it is open the tree is visible in `~/.password-store`, with an optional auto-close timer. It depends on Tomb and dm-crypt, so it is for Linux (its README says it is not compatible with Mac systems), and the volume has a fixed size chosen when it is created.
+- [pass-code](https://github.com/alpernebbi/pass-code) gives every entry a random file name and keeps the mapping from real names to random ones in an encrypted file (`.passcode.gpg`). On disk the store is a flat list of random names, always; the real names appear through `pass code ...` commands, which need your GPG key. The number of entries remains visible.
+
+So the threat "names visible on disk" is **not unique to xpass and not unsolvable in pass**. What differs is the design. Those extensions keep using pass's files, Git workflow and tooling, which is a real advantage if you already depend on them. xpass instead derives each file name from the entry's path with a key, so there is no volume to open and close and no single index that every new entry must change, and the same authentication that hides the names also ties each entry to its name. The READMEs of the extensions above do not discuss syncing several computers, and this document makes no claim about how they behave there. There are further pass extensions in the same spirit; see the extension list on the pass website.
+
+The security of both tools rests on the same two things: the strength of the key and passphrase, and the computer you type them on being trustworthy. If you need protection from malware running as you, no file-based manager can fully provide it. A separate machine or a hardware key that asks for a physical touch on every use (xpass's gpg backend supports one) is the practical answer.
+
+## Compatibility
+
+Format version 1 is not compatible with stores made before it (their key payload is a raw 32 bytes and entries have no MAC). `xpass` reports this and does not attempt to read them. The entry envelope has since moved to version 2 (adding the counter); version 1 envelopes are still read. A change to any construction above must bump the relevant version byte.
