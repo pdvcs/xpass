@@ -65,6 +65,22 @@ func NewAgeBackendFromSecret(secret string) (*AgeBackend, error) {
 	return &AgeBackend{identities: ids}, nil
 }
 
+// isWrapped reports whether key file contents are a passphrase-encrypted
+// identity (armored or binary) rather than a plain age identity.
+func isWrapped(data []byte) bool {
+	return strings.HasPrefix(strings.TrimSpace(string(data)), armorPrefix) || strings.HasPrefix(string(data), binaryPrefix)
+}
+
+// KeyFileProtected reports whether the key file at keyPath is protected by a
+// passphrase. It only looks at the file's header and decrypts nothing.
+func KeyFileProtected(keyPath string) (bool, error) {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false, err
+	}
+	return isWrapped(data), nil
+}
+
 // OpenKeyFile reads the age identity from keyPath, asking for the passphrase
 // if the file is protected by one. It returns the plaintext identity (secret
 // material: handle with care) and whether a passphrase was needed.
@@ -78,7 +94,7 @@ func OpenKeyFile(profileName, keyPath string, ask PassphraseFunc) (secret string
 	}
 
 	secret = strings.TrimSpace(string(data))
-	if strings.HasPrefix(secret, armorPrefix) || strings.HasPrefix(string(data), binaryPrefix) {
+	if isWrapped(data) {
 		if ask == nil {
 			return "", true, errors.New("the key file is passphrase-protected but no way to ask for the passphrase was provided")
 		}

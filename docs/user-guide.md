@@ -361,6 +361,25 @@ A background agent holds the unlocked key and serves **only commands started dir
 
 `init` is stricter: it uses `-p NAME` or `default`, never an existing profile, so it cannot overwrite one by accident.
 
+### Which profile am I using?
+
+```console
+$ xpass info
+Profile          default (the only profile in the config)
+Config           ~/Library/Application Support/xpass/config.toml
+Backend          age
+Recipients       age1vqxmt4...
+Store            /home/me/passwords (14 objects)
+Store key        a505b8220dd0002b7b31c6d5241b538f (pinned on this computer)
+Key file         ~/Library/Application Support/xpass/keys/default.txt (passphrase-protected)
+State file       ~/Library/Application Support/xpass/state/default.json
+Prompt           terminal
+Unlocked         no
+Other profiles   none
+```
+
+`xpass info` shows the profile that commands would use and why, and where its config, key file, local state and store are. It decrypts nothing and never asks for a passphrase. `xpass info --check` also opens the store (so it asks for the passphrase, unless the terminal is [unlocked](#unlocking-a-terminal)), confirms the store key matches the recorded `key_id`, and counts entries, unreadable objects and entries that went missing. Run it first when something looks wrong.
+
 ---
 
 ## 5. What an entry looks like
@@ -403,6 +422,8 @@ xpass set  bank username alice
 | Stores | `<data home>/xpass/stores/<profile>` unless you chose `--dir` |
 
 The **config directory** is `~/Library/Application Support/xpass` on macOS, `$XDG_CONFIG_HOME/xpass` (default `~/.config/xpass`) on Linux, and `%AppData%\xpass` on Windows. The **data home** is `$XDG_DATA_HOME` or `~/.local/share` on macOS and Linux, and `%LocalAppData%` on Windows.
+
+`xpass info` prints these paths for the profile you are using.
 
 Only the store (the data directory) is meant to be synced or copied around. Keys and state stay on the computer.
 
@@ -624,7 +645,7 @@ If a rolled-back warning appears after you restore an older copy of the store, t
 
 ## 12. Troubleshooting
 
-Messages are shown in part; look for the key words.
+Messages are shown in part; look for the key words. `xpass info` (and `xpass info --check`) shows which profile is in use and where its files are, which answers many of them.
 
 ### Starting out
 
@@ -730,6 +751,7 @@ Where something is "not run", the code is shared with macOS and covered by tests
 | `prune` | Delete unreadable leftover objects |
 | `trust-current PATH... \| --all` | Accept rolled-back entries on purpose |
 | `unlock`, `shell`, `lock`, `status` | Per-terminal unlock |
+| `info [--check]` | Show the active profile and where its files are |
 | `version`, `completion`, `help` | Housekeeping |
 
 Global flags: `-p, --profile NAME`, `-h, --help`, `-v, --version`.

@@ -40,6 +40,9 @@ type App struct {
 	Prompt  Prompter
 	Err     io.Writer // warnings
 
+	// profileSource says why Profile was chosen, for `xpass info`.
+	profileSource string
+
 	Clipboard clipboard.Clipboard
 	// ScheduleClear arranges for the clipboard to be cleared after a delay if
 	// it still holds the value with the given SHA-256. Tests replace it.
@@ -140,6 +143,7 @@ func (a *App) Root() *cobra.Command {
 		a.unlockCmd(),
 		a.lockCmd(),
 		a.statusCmd(),
+		a.infoCmd(),
 		a.shellCmd(),
 		a.agentCmd(),
 		a.transferCmd("cp", "Copy an entry or a whole prefix", false),
@@ -173,14 +177,21 @@ func (a *App) preRun(cmd *cobra.Command, args []string) error {
 	}
 
 	// init, keygen and join must never silently retarget an existing profile.
-	if !cmd.Flag("profile").Changed && cmd.Name() != "init" && cmd.Name() != "keygen" && cmd.Name() != "join" {
-		if a.Cfg.DefaultProfile != "" {
-			a.Profile = a.Cfg.DefaultProfile
-		} else if len(a.Cfg.Profiles) == 1 {
-			for k := range a.Cfg.Profiles {
-				a.Profile = k
-			}
+	switch {
+	case cmd.Flag("profile").Changed:
+		a.profileSource = "-p"
+	case cmd.Name() == "init" || cmd.Name() == "keygen" || cmd.Name() == "join":
+		a.profileSource = "fallback"
+	case a.Cfg.DefaultProfile != "":
+		a.Profile = a.Cfg.DefaultProfile
+		a.profileSource = "default_profile"
+	case len(a.Cfg.Profiles) == 1:
+		for k := range a.Cfg.Profiles {
+			a.Profile = k
 		}
+		a.profileSource = "only"
+	default:
+		a.profileSource = "fallback"
 	}
 
 	if err := config.ValidateProfileName(a.Profile); err != nil {

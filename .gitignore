@@ -2,4 +2,11 @@
 
 /cover.out
 /cover.html
+
+.vscode/
+.idea/
+*.iml
+*.bak
+
 tmp/
+

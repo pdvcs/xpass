@@ -170,6 +170,23 @@ func (a *App) lockCmd() *cobra.Command {
 	return c
 }
 
+// agentStatus asks the agent unlocked for this shell, if any, about itself.
+func (a *App) agentStatus() (*agent.Status, bool) {
+	sock, ok := agent.FindSocket(a.Profile, a.ShellPID())
+	if !ok {
+		return nil, false
+	}
+	c := agent.NewClient(sock)
+	if c == nil {
+		return nil, false
+	}
+	st, err := c.Status()
+	if err != nil {
+		return nil, false
+	}
+	return st, true
+}
+
 func (a *App) statusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -177,14 +194,9 @@ func (a *App) statusCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
-			sock, ok := agent.FindSocket(a.Profile, a.ShellPID())
-			if ok {
-				if c := agent.NewClient(sock); c != nil {
-					if st, err := c.Status(); err == nil {
-						fmt.Fprintf(out, "Profile %q is unlocked for this shell: %s.\n", a.Profile, describeExpiry(st))
-						return nil
-					}
-				}
+			if st, ok := a.agentStatus(); ok {
+				fmt.Fprintf(out, "Profile %q is unlocked for this shell: %s.\n", a.Profile, describeExpiry(st))
+				return nil
 			}
 			fmt.Fprintf(out, "Profile %q is locked for this shell.\n", a.Profile)
 			return nil

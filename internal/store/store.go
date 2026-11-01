@@ -621,6 +621,27 @@ func (s *Store) List() (paths []string, unreadable []string, err error) {
 	return paths, unreadable, nil
 }
 
+// CountObjects returns how many files the store at dataDir holds in its
+// objects directory, without decrypting anything. In-flight temp files are
+// not counted. A store with no objects directory has none.
+func CountObjects(dataDir string) (int, error) {
+	entries, err := os.ReadDir(filepath.Join(dataDir, objectsDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		n++
+	}
+	return n, nil
+}
+
 // RemoveObject deletes a file from the objects directory whose name cannot be
 // decrypted (as reported by List), such as a leftover from an interrupted key
 // rotation. It refuses to delete anything that is a readable entry.
