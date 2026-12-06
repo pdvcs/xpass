@@ -95,8 +95,10 @@ Store key ID: 3f9a...
 
 Your passphrase-protected key is at ~/Library/Application Support/xpass/keys/default.txt
 Back up that file together with your passphrase. If either is lost, your passwords cannot be recovered.
-Public key (safe to share): age1...
+Public key (safe to share): age1pq1...
 ```
+
+The key is a post-quantum key (ML-KEM-768 combined with X25519), so its public key is long: about 2000 characters starting `age1pq1`. Copy it whole when you share it. Stores made by xpass before post-quantum keys use shorter `age1...` X25519 keys; see [Moving to post-quantum keys](#moving-to-post-quantum-keys).
 
 > **Do this now:** copy the key file somewhere safe and make sure you will remember the passphrase. There is no recovery without both.
 
@@ -348,6 +350,8 @@ A background agent holds the unlocked key and serves **only commands started dir
 |---|---|
 | `xpass recipients [add\|remove ...]` | List or change who can decrypt ([section 9](#9-changing-who-can-decrypt)) |
 | `xpass rekey` | Replace the store key and re-encrypt everything |
+| `xpass passwd` | Change the passphrase of the profile's key file ([section 7](#changing-the-passphrase)) |
+| `xpass pq status\|keygen\|switch\|adopt` | Move a store from X25519 to post-quantum keys ([Moving to post-quantum keys](#moving-to-post-quantum-keys)) |
 | `xpass prune` | Delete leftover objects whose names cannot be read (asks first) |
 | `xpass trust-current PATH... \| --all` | Accept an entry that looks rolled back ([section 10](#10-safety-features)) |
 | `xpass version`, `xpass --version` | Print the version |
@@ -359,7 +363,7 @@ A background agent holds the unlocked key and serves **only commands started dir
 3. Otherwise the only profile, if exactly one exists.
 4. Otherwise `default`.
 
-`init` is stricter: it uses `-p NAME` or `default`, never an existing profile, so it cannot overwrite one by accident.
+`init`, `keygen` and `join` are stricter: they use `-p NAME` or `default`, never an existing profile, so they cannot overwrite one by accident. (`pq keygen` works on an existing profile and chooses it like any other command.)
 
 ### Which profile am I using?
 
@@ -368,7 +372,8 @@ $ xpass info
 Profile          default (the only profile in the config)
 Config           ~/Library/Application Support/xpass/config.toml
 Backend          age
-Recipients       age1vqxmt4...
+Recipients       age1pq1sewrnawg...k8dpk2
+Key type         post-quantum (ML-KEM-768 + X25519)
 Store            /home/me/passwords (14 objects)
 Store key        a505b8220dd0002b7b31c6d5241b538f (pinned on this computer)
 Key file         ~/Library/Application Support/xpass/keys/default.txt (passphrase-protected)
@@ -378,7 +383,7 @@ Unlocked         no
 Other profiles   none
 ```
 
-`xpass info` shows the profile that commands would use and why, and where its config, key file, local state and store are. It decrypts nothing and never asks for a passphrase. `xpass info --check` also opens the store (so it asks for the passphrase, unless the terminal is [unlocked](#unlocking-a-terminal)), confirms the store key matches the recorded `key_id`, and counts entries, unreadable objects and entries that went missing. Run it first when something looks wrong.
+`xpass info` shows the profile that commands would use and why (recipients are shortened; `xpass recipients` prints them in full), and where its config, key file, local state and store are. It decrypts nothing and never asks for a passphrase. `xpass info --check` also opens the store (so it asks for the passphrase, unless the terminal is [unlocked](#unlocking-a-terminal)), confirms the store key matches the recorded `key_id`, and counts entries, unreadable objects and entries that went missing. Run it first when something looks wrong.
 
 ---
 
@@ -433,16 +438,17 @@ Only the store (the data directory) is meant to be synced or copied around. Keys
 xpass init                                   # profile "default", age, new key
 xpass -p work init -d ~/work-passwords       # another profile, in a folder you choose
 xpass -p work init -b gpg you@example.com    # a gpg profile (recipients are required)
-xpass init age1...                           # use an age key you already have
+xpass init age1pq1...                        # use an age key you already have
 xpass -p work keygen                         # only make a key, no store yet
-xpass -p work join -d ~/Sync/work age1... age1...   # connect to a store that already exists
+xpass -p work join -d ~/Sync/work age1pq1... age1pq1...   # connect to a store that already exists
 ```
 
 - `-b`, `--backend` is `age` (the default) or `gpg`. `-b gpg` needs at least one recipient: a key ID or email address.
-- With an `age1...` recipient xpass does **not** create a key. Put the matching identity (either the plain output of `age-keygen`, or a passphrase-protected file) at the key path `init` prints.
+- With an `age1pq1...` recipient xpass does **not** create a key. Put the matching identity (either the plain output of `age-keygen`, which makes post-quantum keys by default from age 1.4 on, or a passphrase-protected file) at the key path `init` prints.
+- New stores and new recipients must use **post-quantum** age keys (`age1pq1...`). X25519 keys (`age1...` without `pq1`) are refused: they are no longer considered safe for long-term secrecy. Existing X25519 stores keep working until you move them ([Moving to post-quantum keys](#moving-to-post-quantum-keys)).
 - `--dir` accepts `~` and `~/path`.
-- `keygen` creates the passphrase-protected key for the profile name (`keys/<profile>.txt`) and prints its public key (`age1...`), without creating a store or a profile. It refuses to overwrite an existing key file. Use it when someone else will create the store, or to get a public key to hand out; then use `init` (if you create the store) or `join` (if it already exists) with the same `-p` name. If the key file is already there, `init` with recipients uses it and says so.
-- `join RECIPIENT... --dir DIR` creates a profile for a store that already exists, such as a synced folder. List every recipient of the store, your own public key included. It opens the store once (asking for your passphrase) to check that your key is in the list and can decrypt, then writes the profile with the store key's ID (`key_id`) and prints it. Compare that ID with the one `init` printed for the store's creator: if they differ, you are looking at a different store. It fails, and creates no profile, if there is no store at `DIR` yet (a sync may still be running), if your key is not in the list, or if the store cannot be opened with your key. `-b gpg` works the same way without the key file steps.
+- `keygen` creates the passphrase-protected key for the profile name (`keys/<profile>.txt`) and prints its public key (`age1pq1...`), without creating a store or a profile. It refuses to overwrite an existing key file. Use it when someone else will create the store, or to get a public key to hand out; then use `init` (if you create the store) or `join` (if it already exists) with the same `-p` name. If the key file is already there, `init` with recipients uses it and says so.
+- `join RECIPIENT... --dir DIR` creates a profile for a store that already exists, such as a synced folder. List every recipient of the store, your own public key included. It opens the store once (asking for your passphrase) to check that your key is in the list and can decrypt, then writes the profile with the store key's ID (`key_id`) and prints it. Compare that ID with the one `init` printed for the store's creator: if they differ, you are looking at a different store. It fails, and creates no profile, if there is no store at `DIR` yet (a sync may still be running), if your key is not in the list, or if the store cannot be opened with your key. `-b gpg` works the same way without the key file steps. `join` also accepts the `age1...` keys of a store that has not been moved to post-quantum keys yet, as long as your key file holds the matching key.
 - `init` refuses when the profile, the target folder's store, or the key file already exist, and cleans up if anything fails.
 
 ### The config file
@@ -450,14 +456,14 @@ xpass -p work join -d ~/Sync/work age1... age1...   # connect to a store that al
 You can edit `config.toml` by hand. xpass rewrites it atomically and locks it, so several xpass processes do not lose each other's changes.
 
 ```toml
-version = 1
+version = 1                     # 2 once a profile uses post-quantum keys
 default_profile = "work"        # used when -p is not given
 prompt = "terminal"             # terminal | auto | pinentry   (see pinentry.md)
 pinentry_program = ""           # optional path to a pinentry
 
 [profiles.default]
 backend    = "age"                              # age | gpg
-recipients = ["age1..."]                        # age public keys, or gpg key IDs / emails
+recipients = ["age1pq1..."]                     # age public keys, or gpg key IDs / emails
 data_dir   = "/Users/you/.local/share/xpass/stores/default"
 
 [profiles.work]
@@ -471,7 +477,7 @@ gpg_program = "/opt/homebrew/bin/gpg"           # optional: which gpg to run
 # next_key_id = "..."   present only while a key rotation is in progress
 ```
 
-A `config.toml` written by a newer xpass (`version` higher than this one understands) is refused rather than misread. A broken file makes commands fail with a message naming the file; `xpass version` and `help` still work.
+A `config.toml` written by a newer xpass (`version` higher than this one understands) is refused rather than misread. xpass writes `version = 2` once any age profile has post-quantum recipients, because xpass releases from before post-quantum keys cannot encrypt to them; they then stop with that message instead of failing in a confusing way. Upgrade xpass on every computer that uses the config. A broken file makes commands fail with a message naming the file; `xpass version` and `help` still work.
 
 ---
 
@@ -479,11 +485,24 @@ A `config.toml` written by a newer xpass (`version` higher than this one underst
 
 ### The key file
 
-With `age`, `init` creates a private key and stores it **encrypted with your passphrase** (scrypt) in `keys/<profile>.txt`. Each time xpass needs to decrypt it asks for the passphrase, decrypts the key in memory, and forgets it when the command ends. Details:
+With `age`, `init` creates a post-quantum private key (ML-KEM-768 + X25519) and stores it **encrypted with your passphrase** (scrypt) in `keys/<profile>.txt`. Each time xpass needs to decrypt it asks for the passphrase, decrypts the key in memory, and forgets it when the command ends. Details:
 
 - The passphrase must be at least 12 characters when you set it. The key file can be copied around, so a short one could be guessed offline. Use a long phrase.
 - xpass does **not** store the key in the OS keychain or behind Touch ID, on purpose: anything in the keychain that the OS hands out silently can be read silently by any program running as you.
 - You can use a key you made with `age-keygen`: see [Creating profiles](#creating-profiles).
+- While a store is being moved to post-quantum keys, the key file holds the old and the new key together, and two more files appear next to it: `keys/<profile>.pq-pending.txt` and `keys/<profile>.x25519-retired.txt`. See [Moving to post-quantum keys](#moving-to-post-quantum-keys).
+
+### Changing the passphrase
+
+```bash
+xpass passwd
+```
+
+It asks for the current passphrase, then the new one (at least 12 characters, twice), and re-encrypts the key file with it. The key inside stays the same, so the store, its entries and the other recipients are not affected and nothing is re-encrypted; the decrypted key is held only in memory. Key files left by a [move to post-quantum keys](#moving-to-post-quantum-keys) (`.pq-pending.txt`, `.x25519-retired.txt`) are changed too. A plain `age-keygen` key file gets a passphrase. Terminals that are already unlocked keep working until they lock.
+
+Copies of the key file made before (backups, a copy on another computer) still open with the **old** passphrase: replace them with the new file. If the old passphrase and a copy of the key file may both have leaked, a new passphrase does not help, because the key itself is exposed. Replace the key instead: make a new one with `xpass -p NEW keygen`, run `xpass recipients add` with its public key and then `xpass recipients remove` with the old one (which also replaces the store key), and move `keys/NEW.txt` into place as the profile's key file. On a store that still uses X25519 keys, `xpass pq switch` does this for you: it makes a new key and replaces the store key.
+
+For a gpg profile, use `gpg --change-passphrase KEY-ID`.
 
 ### Not typing the passphrase every time
 
@@ -535,7 +554,7 @@ You have two choices.
 
    [profiles.default]
    backend    = "age"
-   recipients = ["age1..."]            # your public key, as printed by init, or see `xpass recipients`
+   recipients = ["age1pq1..."]         # your public key, as printed by init, or see `xpass recipients`
    data_dir   = "/path/to/the/copied/store"
    ```
 
@@ -549,18 +568,18 @@ You have two choices.
    xpass keygen
    ```
 
-   Note the `Public key (safe to share): age1...` it prints.
+   Note the `Public key (safe to share): age1pq1...` it prints.
 2. On the **first** computer, let that key decrypt:
 
    ```bash
-   xpass recipients add age1...        # the new computer's public key
+   xpass recipients add age1pq1...     # the new computer's public key
    ```
 
 3. Get the store folder to the new computer (sync or copy), after step 2 has finished.
 4. On the new computer, connect to it, listing every recipient of the store (including the new public key):
 
    ```bash
-   xpass join --dir /path/to/the/synced/store age1...FIRST age1...NEW
+   xpass join --dir /path/to/the/synced/store age1pq1...FIRST age1pq1...NEW
    ```
 
    It asks for the new computer's own passphrase, records the store key's fingerprint (`key_id`) in `config.toml`, and prints it.
@@ -595,7 +614,58 @@ Safeguards:
 - There is a single commit point. If the process is interrupted, either the old state or the complete new state is in place; run `xpass rekey` to finish and `xpass prune` to clear leftovers.
 - Every one of these asks for confirmation (`-f` to skip), and they wait for other xpass commands on the store to finish. An open `edit` session counts, and you are told if one is holding things up.
 
-`age` recipients must be `age1...` X25519 public keys. For gpg, use key IDs or email addresses.
+`age` recipients must be post-quantum public keys (`age1pq1...`). For gpg, use key IDs or email addresses. A store that still uses X25519 keys must be moved before it can get new recipients (next section); `recipients remove` and `rekey` keep working on it.
+
+### Moving to post-quantum keys
+
+**Why.** Stores made by xpass before post-quantum keys are encrypted to X25519 age keys. In December 2026 the NSA advised an immediate move to post-quantum cryptography and flagged elliptic-curve keys like these, and age itself now says X25519 keys are no longer sufficient for long-term secrecy ([age-encryption.org/pq-warning](https://age-encryption.org/pq-warning)). Encrypted copies of a store (sync folders, Git history, backups) can be kept now and decrypted later, so a password store should move. Everything else in xpass (the passphrase protection of the key file, and the store's own AES-256 and HMAC-SHA256 layer) is unaffected.
+
+An X25519 profile prints `warning: profile "X" uses X25519 keys, which are no longer considered safe for long-term secrecy` on every command until it is moved, and `xpass info` shows its key type. Upgrade xpass on **every** computer that uses the store before you start.
+
+```bash
+xpass pq status                  # where this profile stands, and the next step (asks nothing)
+xpass pq keygen                  # add a post-quantum key next to the current one
+xpass pq switch [RECIPIENT...]   # re-encrypt the store for post-quantum keys only
+xpass pq adopt RECIPIENT...      # on the other computers, after a switch
+```
+
+**Only you, on one computer.** Run
+
+```bash
+xpass pq switch
+```
+
+It asks for your passphrase once, adds a post-quantum key to your key file, rotates the store key and re-encrypts every entry for the new key, and then removes the old key from the key file. It prints the new store key ID. `-f`, `--force` skips the confirmation.
+
+**Several computers or people.** age cannot encrypt one file to both kinds of key, so the store moves all at once, after everyone has a post-quantum key:
+
+1. On **each** computer that has its own key: `xpass pq keygen`. It adds a post-quantum key to the key file, protected by the same passphrase, and prints its `Public key (safe to share): age1pq1...`. Nothing else changes: the store keeps working with the old key. Running it again just prints the key.
+2. On **one** computer: `xpass pq switch` with the post-quantum public keys of everyone who should keep access, your own included:
+
+   ```bash
+   xpass pq switch age1pq1...MINE age1pq1...LAPTOP age1pq1...BOB
+   ```
+
+   Anyone without a key in the list loses access; you are warned and asked first. Note the `Store key ID` it prints.
+3. On **every other** computer: `xpass pq adopt` with the same list.
+
+   ```bash
+   xpass pq adopt age1pq1...MINE age1pq1...LAPTOP age1pq1...BOB
+   ```
+
+   It checks that the store has been switched and opens with this computer's post-quantum key, shows the new store key ID and asks whether it matches the one the switch printed (or pass `--key-id ID` to check without a terminal), then records the new recipients and key ID and removes the old key from the key file. Until a computer has run `adopt`, its commands stop with a message pointing to it, so it cannot write anything the others cannot read.
+
+A computer that missed step 1 runs `xpass pq adopt` anyway: it gets a new post-quantum key and prints it. Someone who has switched runs `xpass recipients add` with that key, then the computer runs `adopt` again with the key added to the list.
+
+**If something is interrupted,** run the same command again. `switch` and `adopt` are safe to repeat, and `xpass pq status` says what is left. Until the store's key file is replaced (the single commit point described in [section 9](#9-changing-who-can-decrypt)), the old store is intact. During the whole move your key file holds both keys, so it opens the store before and after the switch.
+
+**Unlocked terminals** are locked by `pq keygen`, `switch` and `adopt`, because they hold only the old key. Unlock again afterwards.
+
+**What the move cannot fix.** Copies of the store made before the switch (backups, sync or Git history, a removed recipient's copy) stay encrypted to the old X25519 keys. If the store has ever been somewhere you do not fully trust, change the passwords that matter most after the switch. The switch rotates the store key, so an old copy does not help anyone read or forge new entries.
+
+**The old key** is kept, still protected by your passphrase, as `keys/<profile>.x25519-retired.txt`, so you can still open old backups (for example by putting it back temporarily as the key file of a separate profile that points at the restored backup). Once you no longer need old backups, delete it. If it is ever leaked together with your passphrase, it opens only the old copies.
+
+**gpg profiles** are not changed by these commands (`xpass pq status` explains). A Curve25519 (`cv25519`) gpg encryption key, the default in recent GnuPG, is exposed in the same way as age X25519 keys; RSA keys of 3072 bits or more are a reasonable interim choice. Check yours with `gpg --list-keys`. Newer GnuPG releases are adding post-quantum (ML-KEM) keys; check the GnuPG documentation for your version before relying on them.
 
 ---
 
@@ -656,7 +726,8 @@ Messages are shown in part; look for the key words. `xpass info` (and `xpass inf
 | `a store already exists at DIR; refusing to overwrite it` | That folder already holds a store. Choose another `--dir`. |
 | `key file ... already exists` | A leftover key for that name. Move it away or use another profile name. |
 | `a terminal is required to read the passphrase` | There is no terminal. Run it from one, or use `prompt = "pinentry"`. |
-| `incorrect passphrase or corrupted key file` | Wrong passphrase, or the key file was damaged. |
+| `incorrect passphrase or corrupted key file` | Wrong passphrase, or the key file was damaged. After `xpass passwd`, older copies of the key file still need the old passphrase. |
+| `the passphrase was changed, but not for every key file` (from `passwd`) | One of the migration key files uses a different passphrase; the warning names it. It still opens with its own old passphrase. |
 | `age key file for profile "X" not found at ...` | The key is missing from `keys/`. Restore it from your backup. |
 
 ### While using a store
@@ -687,7 +758,15 @@ Messages are shown in part; look for the key words. `xpass info` (and `xpass inf
 | `no store found at DIR` (from `join`) | The folder has no `.xpass_key.enc`. Check the path, or wait for the sync to finish. |
 | `your public key ... is not in the recipient list` (from `join`) | You left your own key out of the list. Add it (and ask a member to run `xpass recipients add` for it if the store was made without it). |
 | `cannot open the store at DIR with this key` (from `join`) | The store is not encrypted to your key yet. Ask a member to run `xpass recipients add` with your public key, wait for the sync, and try again. |
-| `invalid recipient ...: only age X25519 public keys (age1...) are supported` | Give an `age1...` key. |
+| `invalid recipient ...: expected a post-quantum age public key (age1pq1...)` | Give a whole `age1pq1...` key; it is about 2000 characters, so check it was not cut off. |
+| `recipient age1... is an X25519 age key, which xpass no longer accepts for new recipients` | Make a post-quantum key with `xpass keygen` (or `age-keygen`) and use its `age1pq1...` public key. |
+| `warning: profile "X" uses X25519 keys, which are no longer considered safe` | The store predates post-quantum keys. Run `xpass pq status` and [move it](#moving-to-post-quantum-keys). |
+| `profile "X" still uses X25519 keys, and age cannot mix them with post-quantum ones` (from `recipients add`) | Move the store with `xpass pq switch` first. |
+| `cannot mix post-quantum (age1pq1...) and X25519 (age1...) recipients` | Every recipient of a store must be the same kind. See [Moving to post-quantum keys](#moving-to-post-quantum-keys). |
+| `... and the store now uses post-quantum keys: it was probably moved with xpass pq switch on another computer` | Run `xpass pq adopt` with the new recipient list, and compare the store key ID. |
+| `this computer's post-quantum key is not among the store's recipients` (from `pq adopt`) | Ask someone who can open the store to run `xpass recipients add` with the key it printed, then run `adopt` again with it in the list. |
+| `the store key ID is X, not Y` (from `pq adopt --key-id`) | Not the store that was switched, or it was replaced. Nothing was changed; find out why before going on. |
+| `... has version 2, newer than this xpass understands` | An older xpass meets a config with post-quantum profiles. Upgrade xpass. |
 
 ### gpg, clipboard, editor
 
@@ -746,8 +825,10 @@ Where something is "not run", the code is shared with macOS and covered by tests
 | `cp SRC DST [-f]` / `mv SRC DST [-f]` | Copy or move an entry or prefix |
 | `recipients [add\|remove ...]` | List or change recipients |
 | `keygen` | Create a key for a profile, no store |
+| `passwd` | Change the passphrase of the profile's key |
 | `join RECIPIENT... -d DIR [-b age\|gpg]` | Create a profile for an existing store |
 | `rekey` | Rotate the store key |
+| `pq status`, `pq keygen`, `pq switch [RECIPIENT...] [-f]`, `pq adopt RECIPIENT... [--key-id ID]` | Move an X25519 store to post-quantum keys |
 | `prune` | Delete unreadable leftover objects |
 | `trust-current PATH... \| --all` | Accept rolled-back entries on purpose |
 | `unlock`, `shell`, `lock`, `status` | Per-terminal unlock |
@@ -773,7 +854,7 @@ Global flags: `-p, --profile NAME`, `-h, --help`, `-v, --version`.
 
 | Where | What |
 |---|---|
-| Config directory | `config.toml`, `.config.lock`, `keys/<profile>.txt`, `state/<profile>.json` (+ `.lock`) |
+| Config directory | `config.toml`, `.config.lock`, `keys/<profile>.txt`, `state/<profile>.json` (+ `.lock`); during and after a move to post-quantum keys also `keys/<profile>.pq-pending.txt` (until finished) and `keys/<profile>.x25519-retired.txt` |
 | Store folder | `.xpass_key.enc`, `objects/` (one file per entry), `.xpass.lock`, `.xpass.write.lock` |
 | Temporary | `xpass-edit-*` directory during `edit` (wiped), agent sockets while a terminal is unlocked |
 

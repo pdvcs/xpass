@@ -7,8 +7,9 @@ import (
 )
 
 func TestValidateRecipient(t *testing.T) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	good := id.Recipient().String()
+	legacy, _ := age.GenerateX25519Identity() //nolint:staticcheck // X25519 keys are refused
 
 	cases := []struct {
 		backend, r string
@@ -17,7 +18,9 @@ func TestValidateRecipient(t *testing.T) {
 		{"age", good, true},
 		{"age", "", false},
 		{"age", "age1notvalid", false},
-		{"age", id.String(), false}, // a secret key is not a recipient
+		{"age", id.String(), false},                 // a secret key is not a recipient
+		{"age", legacy.Recipient().String(), false}, // X25519: not for new recipients
+		{"age", good[:len(good)-1], false},
 		{"gpg", "alice@example.com", true},
 		{"gpg", "0123456789ABCDEF", true},
 		{"gpg", "", false},

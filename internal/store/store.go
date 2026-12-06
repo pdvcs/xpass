@@ -169,6 +169,9 @@ func (s *Store) KeyID() string {
 }
 
 // IsInitialized reports whether dataDir already holds a store.
+// KeyFile returns the path of the store's encrypted key file (.xpass_key.enc).
+func KeyFile(dataDir string) string { return filepath.Join(dataDir, keyFilename) }
+
 func IsInitialized(dataDir string) bool {
 	_, err := os.Stat(filepath.Join(dataDir, keyFilename))
 	return err == nil

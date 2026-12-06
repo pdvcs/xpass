@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"filippo.io/age"
 	"github.com/pdvcs/xpass/internal/backend"
 	"github.com/pdvcs/xpass/internal/config"
 	"github.com/pdvcs/xpass/internal/store"
@@ -23,10 +22,12 @@ func (a *App) resolveDataDir(dir string) (string, error) {
 	return filepath.Abs(dir)
 }
 
+// checkAgeRecipients validates the recipients of a new age store: post-quantum
+// keys only.
 func checkAgeRecipients(recipients []string) error {
 	for _, r := range recipients {
-		if _, err := age.ParseX25519Recipient(r); err != nil {
-			return fmt.Errorf("invalid recipient %q: only age X25519 public keys (age1...) are supported", r)
+		if err := validateRecipient("age", r); err != nil {
+			return err
 		}
 	}
 	return nil

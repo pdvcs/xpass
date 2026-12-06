@@ -9,7 +9,7 @@ import (
 )
 
 func TestWrapUnwrapRoundTrip(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestWrapUnwrapRoundTrip(t *testing.T) {
 }
 
 func TestUnwrapLegacyBinary(t *testing.T) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateX25519Identity() //nolint:staticcheck // a legacy key file, as old xpass wrote
 	r, _ := age.NewScryptRecipient("legacy passphrase")
 	var buf bytes.Buffer
 	w, _ := age.Encrypt(&buf, r)
@@ -51,8 +51,8 @@ func TestUnwrapLegacyBinary(t *testing.T) {
 }
 
 func TestDecryptReportsWrongIdentityClearly(t *testing.T) {
-	owner, _ := age.GenerateX25519Identity()
-	other, _ := age.GenerateX25519Identity()
+	owner, _ := age.GenerateHybridIdentity()
+	other, _ := age.GenerateHybridIdentity()
 
 	enc, err := (&AgeBackend{}).Encrypt([]byte("data"), []string{owner.Recipient().String()})
 	if err != nil {

@@ -52,6 +52,9 @@ type fakePrompter struct {
 	passphraseAsked int
 	// onSecret, if set, runs when a secret is asked for.
 	onSecret func()
+	// newPass, if set, is what NewPassphrase returns instead of pass.
+	newPass      []byte
+	newPassAsked int
 }
 
 func (f *fakePrompter) Passphrase(msg string) ([]byte, error) {
@@ -59,7 +62,13 @@ func (f *fakePrompter) Passphrase(msg string) ([]byte, error) {
 	// A fresh copy, as a real prompt returns: callers wipe what they are given.
 	return append([]byte(nil), f.pass...), nil
 }
-func (f *fakePrompter) NewPassphrase() ([]byte, error) { return append([]byte(nil), f.pass...), nil }
+func (f *fakePrompter) NewPassphrase() ([]byte, error) {
+	f.newPassAsked++
+	if f.newPass != nil {
+		return append([]byte(nil), f.newPass...), nil
+	}
+	return append([]byte(nil), f.pass...), nil
+}
 func (f *fakePrompter) Secret(label string) ([]byte, error) {
 	f.asked = append(f.asked, label)
 	if f.onSecret != nil {
@@ -197,7 +206,18 @@ func (h *harness) mustRun(args ...string) string {
 
 func newRecipient(t *testing.T) string {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.Recipient().String()
+}
+
+// newLegacyRecipient returns an X25519 recipient, as stores made before the
+// move to post-quantum keys use.
+func newLegacyRecipient(t *testing.T) string {
+	t.Helper()
+	id, err := age.GenerateX25519Identity() //nolint:staticcheck // testing legacy stores
 	if err != nil {
 		t.Fatal(err)
 	}

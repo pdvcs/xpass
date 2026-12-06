@@ -83,13 +83,39 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != currentConfigVersion || got.DefaultProfile != "home" || got.Profiles["home"].KeyID != "abc" {
+	if got.Version != 1 || got.DefaultProfile != "home" || got.Profiles["home"].KeyID != "abc" {
 		t.Fatalf("round trip = %+v", got)
 	}
 
 	dir, _ := ConfigDir()
 	if st, err := os.Stat(filepath.Join(dir, "config.toml")); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("config.toml mode/err = %v, %v", st, err)
+	}
+}
+
+func TestConfigVersionRisesOnlyForPostQuantumProfiles(t *testing.T) {
+	isolate(t)
+	save := func(c *Config) int {
+		t.Helper()
+		if err := SaveConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Version
+	}
+	cfg := &Config{Profiles: map[string]Profile{
+		"old": {Backend: "age", Recipients: []string{"age1x"}},
+		"gpg": {Backend: "gpg", Recipients: []string{"age1pq1-looking-gpg-id"}},
+	}}
+	if v := save(cfg); v != 1 {
+		t.Fatalf("version without post-quantum age profiles = %d, want 1", v)
+	}
+	cfg.Profiles["new"] = Profile{Backend: "age", Recipients: []string{"age1pq1x"}}
+	if v := save(cfg); v != 2 {
+		t.Fatalf("version with a post-quantum profile = %d, want 2 (so older xpass refuses it)", v)
 	}
 }
 

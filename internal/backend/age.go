@@ -36,7 +36,8 @@ type RemoteDecrypter interface {
 // backend does no terminal I/O itself.
 type PassphraseFunc func(msg string) ([]byte, error)
 
-// AgeBackend encrypts to age X25519 recipients and decrypts with an identity
+// AgeBackend encrypts to age recipients (post-quantum age1pq1... keys, or
+// legacy X25519 age1... keys for stores not yet migrated) and decrypts with an identity
 // read from a key file. The key file holds either a passphrase-protected
 // identity (the default, written by `xpass init`) or a plaintext identity as
 // produced by age-keygen. The identity is loaded lazily, so commands that only
@@ -85,52 +86,68 @@ func KeyFileProtected(keyPath string) (bool, error) {
 // if the file is protected by one. It returns the plaintext identity (secret
 // material: handle with care) and whether a passphrase was needed.
 func OpenKeyFile(profileName, keyPath string, ask PassphraseFunc) (secret string, protected bool, err error) {
+	secret, pass, protected, err := openKeyFile(profileName, keyPath, ask)
+	clear(pass) // best effort: Go cannot guarantee no other copies exist
+	return secret, protected, err
+}
+
+// openKeyFile is OpenKeyFile, but also returns the passphrase (nil for a plain
+// key file) so that a caller can protect a rewritten key file with it. The
+// caller must clear it.
+func openKeyFile(profileName, keyPath string, ask PassphraseFunc) (secret string, pass []byte, protected bool, err error) {
 	data, err := os.ReadFile(keyPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", false, fmt.Errorf("age key file for profile %q not found at %s", profileName, keyPath)
+			return "", nil, false, fmt.Errorf("age key file for profile %q not found at %s", profileName, keyPath)
 		}
-		return "", false, err
+		return "", nil, false, err
 	}
 
-	secret = strings.TrimSpace(string(data))
-	if isWrapped(data) {
-		if ask == nil {
-			return "", true, errors.New("the key file is passphrase-protected but no way to ask for the passphrase was provided")
-		}
-		pass, err := ask(fmt.Sprintf("Passphrase for xpass profile '%s': ", profileName))
-		if err != nil {
-			return "", true, err
-		}
-		secret, err = unwrapIdentity(data, pass)
-		clear(pass) // best effort: Go cannot guarantee no other copies exist
-		if err != nil {
-			return "", true, err
-		}
-		protected = true
+	if !isWrapped(data) {
+		return strings.TrimSpace(string(data)), nil, false, nil
 	}
-	return secret, protected, nil
+	if ask == nil {
+		return "", nil, true, errors.New("the key file is passphrase-protected but no way to ask for the passphrase was provided")
+	}
+	pass, err = ask(fmt.Sprintf("Passphrase for xpass profile '%s': ", profileName))
+	if err != nil {
+		return "", nil, true, err
+	}
+	secret, err = unwrapIdentity(data, pass)
+	if err != nil {
+		clear(pass)
+		return "", nil, true, err
+	}
+	return secret, pass, true, nil
 }
 
-// RecipientOf returns the public recipient (age1...) of a plaintext identity.
-func RecipientOf(secret string) (string, error) {
+// RecipientsOf returns the public recipients of the identities in a plaintext
+// identity: post-quantum ones (age1pq1...) and legacy X25519 ones (age1...).
+// During a migration to post-quantum keys a key file holds one of each.
+func RecipientsOf(secret string) (pq, legacy []string, err error) {
 	ids, err := age.ParseIdentities(strings.NewReader(secret))
 	if err != nil {
-		return "", fmt.Errorf("failed to parse age identity: %w", err)
+		return nil, nil, fmt.Errorf("failed to parse age identity: %w", err)
 	}
 	for _, id := range ids {
-		if x, ok := id.(*age.X25519Identity); ok {
-			return x.Recipient().String(), nil
+		switch x := id.(type) {
+		case *age.HybridIdentity:
+			pq = append(pq, x.Recipient().String())
+		case *age.X25519Identity:
+			legacy = append(legacy, x.Recipient().String())
 		}
 	}
-	return "", errors.New("the key file holds no X25519 identity")
+	if len(pq) == 0 && len(legacy) == 0 {
+		return nil, nil, errors.New("the key file holds no age identity xpass can use")
+	}
+	return pq, legacy, nil
 }
 
-// CreateAgeKey generates a new age identity, protects it with passphrase and
-// writes it to keyPath, which must not exist yet. It returns the public
-// recipient to encrypt to.
+// CreateAgeKey generates a new post-quantum (ML-KEM-768 + X25519) age
+// identity, protects it with passphrase and writes it to keyPath, which must
+// not exist yet. It returns the public recipient (age1pq1...) to encrypt to.
 func CreateAgeKey(keyPath string, passphrase []byte) (string, error) {
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return "", fmt.Errorf("failed to generate age key: %w", err)
 	}
@@ -167,6 +184,35 @@ func WrapIdentity(identity string, passphrase []byte) (string, error) {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// RewrapKeyFile protects the key file at path with newPass instead of oldPass
+// (oldPass is ignored for a plain key file, which becomes protected). The
+// identity inside does not change, so nothing encrypted to it is affected.
+// The new contents are checked before they atomically replace the file; on
+// any error the file is left as it was.
+func RewrapKeyFile(path string, oldPass, newPass []byte) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	secret := strings.TrimSpace(string(data))
+	if isWrapped(data) {
+		if secret, err = unwrapIdentity(data, oldPass); err != nil {
+			return err
+		}
+	}
+	if _, err := age.ParseIdentities(strings.NewReader(secret)); err != nil {
+		return fmt.Errorf("%s holds no age identity: %w", path, err)
+	}
+	wrapped, err := WrapIdentity(secret, newPass)
+	if err != nil {
+		return fmt.Errorf("failed to encrypt the key: %w", err)
+	}
+	if check, err := unwrapIdentity([]byte(wrapped), newPass); err != nil || check != secret {
+		return errors.New("the re-encrypted key file did not check out; nothing was changed")
+	}
+	return fsutil.WriteFileAtomic(path, []byte(wrapped))
 }
 
 // unwrapIdentity decrypts the contents of a passphrase-protected key file.
@@ -218,13 +264,9 @@ func (b *AgeBackend) Encrypt(plaintext []byte, recipients []string) ([]byte, err
 		return nil, errors.New("no recipients specified for age encryption")
 	}
 
-	var parsedRecipients []age.Recipient
-	for _, r := range recipients {
-		pr, err := age.ParseX25519Recipient(r)
-		if err != nil {
-			return nil, err
-		}
-		parsedRecipients = append(parsedRecipients, pr)
+	parsedRecipients, err := ParseAgeRecipients(recipients)
+	if err != nil {
+		return nil, err
 	}
 
 	var buf bytes.Buffer

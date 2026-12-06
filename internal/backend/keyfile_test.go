@@ -67,7 +67,7 @@ func TestCreateAgeKeyThenDecryptWithPassphrase(t *testing.T) {
 
 func TestOpenKeyFile(t *testing.T) {
 	dir := t.TempDir()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 
 	t.Run("missing", func(t *testing.T) {
 		_, _, err := OpenKeyFile("work", filepath.Join(dir, "nope.txt"), nil)
@@ -131,7 +131,7 @@ type fakeRemote struct {
 func (f *fakeRemote) Decrypt([]byte) ([]byte, error) { f.calls++; return f.out, f.err }
 
 func TestDecryptRemote(t *testing.T) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	enc, _ := (&AgeBackend{}).Encrypt([]byte("local"), []string{id.Recipient().String()})
 	local := func(r *fakeRemote) *AgeBackend {
 		b, err := NewAgeBackendFromSecret(id.String())
@@ -165,7 +165,7 @@ func TestDecryptRemote(t *testing.T) {
 }
 
 func TestDecryptBinaryAndGarbageCiphertext(t *testing.T) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	b, _ := NewAgeBackendFromSecret(id.String())
 
 	var buf bytes.Buffer

@@ -15,7 +15,7 @@ A command-line password manager in the spirit of [pass](https://www.passwordstor
 
 - Encrypts entry **names and contents**; one file per entry, so syncing with Git, Syncthing or a cloud folder rarely conflicts
 - Detects tampered, swapped, rolled-back and resurrected entries
-- Built-in [age](https://age-encryption.org) encryption with a passphrase-protected key, or **gpg** (including YubiKey and smartcards)
+- Built-in [age](https://age-encryption.org) encryption with a passphrase-protected **post-quantum** key (ML-KEM-768 + X25519), or **gpg** (including YubiKey and smartcards); older X25519 stores move over with [`xpass pq switch`](docs/user-guide.md#moving-to-post-quantum-keys)
 - Profiles (`personal`, `work`), several recipients per store, key rotation
 - **Shared team stores**: `keygen` makes your key, `init` creates the store for everyone's public keys, `join` connects the others
 - `show`, `pw` (password only), `generate`, `add`, `edit`, `set` (one field, or the notes), `cp`/`mv` (entries or whole folders), `find`, and clipboard copy that clears itself
@@ -53,8 +53,8 @@ A store can have many recipients, so a team can share one store without sharing 
 
 ```bash
 xpass -p team keygen                                          # everyone: make your key, send the public key to the lead
-xpass -p team init -d ~/Dropbox/Team age1alice... age1bob...  # the lead: create the store for all public keys
-xpass -p team join -d ~/Dropbox/Team age1alice... age1bob...  # the others, once the folder has synced
+xpass -p team init -d ~/Dropbox/Team age1pq1alice... age1pq1bob...  # the lead: create the store for all public keys
+xpass -p team join -d ~/Dropbox/Team age1pq1alice... age1pq1bob...  # the others, once the folder has synced
 ```
 
 Every recipient has the same power (there is no administrator), and removing someone rotates the store key. The [team setup guide](docs/team-setup.md) walks through the whole process, including adding and removing members.

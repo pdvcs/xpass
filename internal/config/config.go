@@ -14,9 +14,28 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// currentConfigVersion is written to config.toml; a file with a higher
-// version was written by a newer xpass and is refused rather than misread.
-const currentConfigVersion = 1
+// currentConfigVersion is the newest config.toml version this xpass reads; a
+// file with a higher version was written by a newer xpass and is refused
+// rather than misread.
+//
+// Version 2 is written only once a profile has post-quantum age recipients
+// (age1pq1...): xpass builds from before version 2 cannot encrypt to them and
+// would fail confusingly, so the version makes them stop with a clear
+// message instead. Other configs are still written as version 1.
+const currentConfigVersion = 2
+
+// configVersion returns the version to write for cfg: the lowest one that
+// describes it.
+func configVersion(cfg *Config) int {
+	for _, p := range cfg.Profiles {
+		for _, r := range p.Recipients {
+			if p.Backend == "age" && strings.HasPrefix(r, "age1pq1") {
+				return 2
+			}
+		}
+	}
+	return 1
+}
 
 type Config struct {
 	Version        int    `toml:"version"`
@@ -135,7 +154,7 @@ func SaveConfig(cfg *Config) error {
 	}
 	path := filepath.Join(dir, "config.toml")
 
-	cfg.Version = currentConfigVersion
+	cfg.Version = configVersion(cfg)
 	data, err := toml.Marshal(cfg)
 	if err != nil {
 		return err

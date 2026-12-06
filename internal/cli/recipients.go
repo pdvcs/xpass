@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"filippo.io/age"
+	"github.com/pdvcs/xpass/internal/backend"
 	"github.com/pdvcs/xpass/internal/config"
 	"github.com/pdvcs/xpass/internal/prompt"
 	"github.com/pdvcs/xpass/internal/store"
@@ -17,11 +17,17 @@ cannot read anything written from now on and cannot forge entries. They can
 still read any copy of the store they already have (backups, sync history). Change
 the passwords that matter.`
 
-// validateRecipient checks a recipient for the profile's backend.
+// validateRecipient checks a recipient for the profile's backend. New age
+// recipients must be post-quantum keys: X25519 keys are no longer considered
+// safe for long-term secrecy, and age cannot mix the two kinds in one store.
 func validateRecipient(backendName, r string) error {
 	if backendName == "age" {
-		if _, err := age.ParseX25519Recipient(r); err != nil {
-			return fmt.Errorf("invalid recipient %q: only age X25519 public keys (age1...) are supported", r)
+		_, pq, err := backend.ParseAgeRecipient(r)
+		switch {
+		case err != nil:
+			return fmt.Errorf("invalid recipient %q: expected a post-quantum age public key (age1pq1...)", r)
+		case !pq:
+			return fmt.Errorf("recipient %s is an X25519 age key, which xpass no longer accepts for new recipients; create a post-quantum key with `xpass keygen` (or age-keygen, which makes one by default) and use its age1pq1... public key", short(r))
 		}
 		return nil
 	}
@@ -29,6 +35,23 @@ func validateRecipient(backendName, r string) error {
 		return fmt.Errorf("invalid recipient %q", r)
 	}
 	return nil
+}
+
+// short abbreviates a public key for messages; post-quantum ones are about
+// 2000 characters long.
+func short(r string) string {
+	if len(r) <= 24 {
+		return r
+	}
+	return r[:16] + "..." + r[len(r)-6:]
+}
+
+func shortList(rs []string) string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = short(r)
+	}
+	return strings.Join(out, ", ")
 }
 
 func contains(list []string, s string) bool {
@@ -152,17 +175,20 @@ Adding a recipient re-encrypts every entry so the new recipient can read it.
 			}
 			force, _ := cmd.Flags().GetBool("force")
 
+			if p.Backend == "age" && !backend.AllPQ(p.Recipients) {
+				return fmt.Errorf("profile %q still uses X25519 keys, and age cannot mix them with post-quantum ones; move the store first with `xpass pq switch` (see `xpass pq status`)", a.Profile)
+			}
 			next := append([]string(nil), p.Recipients...)
 			for _, r := range args {
 				if err := validateRecipient(p.Backend, r); err != nil {
 					return err
 				}
 				if contains(next, r) {
-					return fmt.Errorf("%s is already a recipient", r)
+					return fmt.Errorf("%s is already a recipient", short(r))
 				}
 				next = append(next, r)
 			}
-			if err := a.confirm(fmt.Sprintf("Give %s access to every entry in profile %q?", strings.Join(args, ", "), a.Profile), force); err != nil {
+			if err := a.confirm(fmt.Sprintf("Give %s access to every entry in profile %q?", shortList(args), a.Profile), force); err != nil {
 				return err
 			}
 			return a.reencrypt(cmd, next, false)
@@ -189,13 +215,13 @@ Adding a recipient re-encrypts every entry so the new recipient can read it.
 			}
 			for _, r := range args {
 				if !contains(p.Recipients, r) {
-					return fmt.Errorf("%s is not a recipient of profile %q", r, a.Profile)
+					return fmt.Errorf("%s is not a recipient of profile %q", short(r), a.Profile)
 				}
 			}
 			if len(next) == 0 {
 				return errors.New("a store needs at least one recipient")
 			}
-			if err := a.confirm(fmt.Sprintf("Remove %s? This rotates the store key and re-encrypts every entry.", strings.Join(args, ", ")), force); err != nil {
+			if err := a.confirm(fmt.Sprintf("Remove %s? This rotates the store key and re-encrypts every entry.", shortList(args)), force); err != nil {
 				return err
 			}
 			return a.reencrypt(cmd, next, true)

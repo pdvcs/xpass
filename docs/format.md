@@ -13,6 +13,13 @@ Local, per-machine state is kept outside the data directory:
 
 - `<config dir>/xpass/config.toml`: profiles, including `key_id` (see below).
 - `<config dir>/xpass/keys/<profile>.txt`: the age identity, protected by a passphrase (age backend).
+- `<config dir>/xpass/keys/<profile>.pq-pending.txt` and `<profile>.x25519-retired.txt`: only during and after a move to post-quantum keys (see below).
+
+## Backend recipients
+
+With the age backend, the store key file and every entry are age files encrypted to the profile's recipients. New stores and new recipients must be **post-quantum** age keys: hybrid ML-KEM-768 + X25519 (`age1pq1...` recipients, `AGE-SECRET-KEY-PQ-1...` identities, recipient stanza type `mlkem768x25519`). Stores made before them use X25519 keys (`age1...`, stanza type `X25519`); they keep working, with a warning, until they are moved. age refuses to encrypt one file to both kinds, so every file in a store is one kind or the other.
+
+Moving a store does not change anything described below: the key payload, filenames and entry envelope are the same, so the format version stays 1. Whether a store is post-quantum is read from the recipient stanzas in the header of `.xpass_key.enc`, without decrypting it.
 
 ## Keys
 
@@ -81,6 +88,29 @@ Locks are advisory file locks (`flock` on Unix, `LockFileEx` on Windows) and onl
 
 Adding a recipient keeps the store key (names do not change). Removing one rotates it: a former recipient who kept the old key file could otherwise still derive filenames and compute entry MACs. Rotation does not make data they already copied unreadable.
 
+## Moving to post-quantum keys
+
+`xpass pq` moves an X25519 store to post-quantum recipients. Per profile, on each computer:
+
+| File | Contents |
+|---|---|
+| `keys/<profile>.txt` | During the move: the old X25519 identity **and** the new post-quantum identity, one per line, under the same passphrase. Afterwards: the post-quantum identity only. |
+| `keys/<profile>.pq-pending.txt` | The post-quantum identity alone, under the same passphrase. Exists only until the move is finished on this computer. |
+| `keys/<profile>.x25519-retired.txt` | A byte-for-byte copy of the key file from before the move, kept to open old copies of the store. |
+
+`pq keygen` writes them in this order: the retired copy (create-only; an existing one is accepted only if identical), the pending file, then an atomic replacement of the key file with both identities. The new public key is shown only after that last step, so an interrupted run leaves no key in use that is not in the key file, and a rerun continues. A key file that already holds a post-quantum identity is left alone.
+
+`pq switch` then runs `Reencrypt` (previous section) with the new recipients and **always rotates the store key**: the old store key is in every harvested copy of the X25519-encrypted `.xpass_key.enc`, so keeping it would let whoever breaks X25519 derive the new filenames and forge entry MACs. Because the key file holds both identities, it can read the store before and after the commit point, so the switch needs no separate commit on the key side. Finally the pending file is renamed over the key file. Crash behaviour:
+
+- Before the commit point: the old store is intact; the config may already list the new recipients (`BeforeWrite`). `pq status` reports an interrupted switch and `pq switch` reruns it.
+- After the commit point, before the rename: the store is post-quantum and the key file still opens it. Rerunning `pq switch` (or `adopt`) only does the rename.
+
+Other computers have not changed `key_id`, so their next command fails the store key check (with a pointer to `pq adopt`, chosen when the store header is post-quantum and the profile's recipients are not); they cannot write X25519 entries into the switched store. `pq adopt RECIPIENT...` checks that the header is post-quantum, opens the store with this computer's identities, shows the new `key_id` and has the user confirm it against the one `switch` printed (or compares it with `--key-id`), then sets `recipients` and `key_id` in one config update and does the rename. The rollback records start afresh, as after any rotation.
+
+Unlocked terminals hold only the old identity, so the `pq` commands lock this profile's agents first.
+
+Once any age profile has `age1pq1` recipients, `config.toml` is written with `version = 2`. xpass releases from before post-quantum keys cannot parse those recipients, and refuse a newer config version with a clear message instead.
+
 ## Rollback protection
 
 Each write of an entry carries a counter, one more than the highest of (a) the counter in the file being replaced and (b) the highest this machine has seen for that entry. Reading the current file first is what keeps two devices from issuing numbers below each other's.
@@ -131,6 +161,7 @@ Not defended against (each of these applies to `pass` too, as the table shows):
 
 - **Malware running as you.** It can wait for you to enter the passphrase, replace the `xpass` binary, or read your terminal. xpass does not use the OS keyring or biometrics because any same-user process could read what they unlock.
 - **A removed recipient's old copies.** Rotating the key stops them reading or forging anything new, not anything they already have.
+- **Copies made before a move to post-quantum keys.** Copies of an X25519 store taken earlier (sync history, Git, backups) stay X25519-encrypted; someone who later breaks X25519 can read them, including the old store key. The move rotates the store key, so this does not extend to anything written afterwards. Change the passwords that matter.
 - **Rollback of what this machine has not seen.** See "Rollback protection" for exactly what is and is not caught.
 - **Deletion.** Anyone with write access can delete entries or the whole store. Keep a backup.
 - **Metadata.** The number of entries, the size of each entry file (which tracks password length), the length of each path (the filename is `len(path) + 29` bytes before base32 encoding), and modification times are visible. Names and directory structure are not.
@@ -150,6 +181,7 @@ Not defended against (each of these applies to `pass` too, as the table shows):
 | Malware running as you | Can use `gpg-agent`'s cached passphrase from any process of yours for as long as it is cached, and can imitate or watch a terminal passphrase prompt | Same class of limit. The per-terminal unlock narrows who can use a cached passphrase to commands started by the unlocked shell (see [agent.md](agent.md)), but code running inside that shell, or a replaced `xpass` binary, still wins |
 | A removed recipient who kept an old copy | Re-encrypting for the new recipients does not change what the old key can read in older copies or in Git history | Same for anything copied before removal; removal additionally rotates the store key so they cannot derive new names or forge entries |
 | Weak or leaked passphrase / private key | Same | Same |
+| Harvest now, decrypt later (a future break of elliptic-curve keys) | Depends on the GPG key: Curve25519 keys are exposed, RSA keys of 3072 bits or more are an interim choice | New stores use post-quantum age keys (ML-KEM-768 + X25519); older X25519 stores move with `xpass pq`. Copies made before the move stay exposed. gpg profiles: as for pass |
 
 **Hiding names in pass.** Stock pass does not encrypt names, and its own documentation says so; the community has worked around it with extensions. Two that are documented in their READMEs:
 

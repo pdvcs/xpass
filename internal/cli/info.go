@@ -94,7 +94,14 @@ func (a *App) infoProfile(row func(k, v string), p config.Profile) {
 			if i == 0 {
 				k = "Recipients"
 			}
-			row(k, r)
+			row(k, short(r)) // `xpass recipients` prints them in full
+		}
+	}
+	if p.Backend == "age" && len(p.Recipients) > 0 {
+		if backend.AllPQ(p.Recipients) {
+			row("Key type", "post-quantum (ML-KEM-768 + X25519)")
+		} else {
+			row("Key type", "X25519, not post-quantum: see `xpass pq status`")
 		}
 	}
 

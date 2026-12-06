@@ -6,7 +6,7 @@ Read [Concepts](user-guide.md#3-concepts) first if *recipient*, *store* and *pro
 
 ## How it works
 
-- Each member has an **age key pair**. The private half stays on that member's computer, protected by their own passphrase. The public half (`age1...`) is safe to share.
+- Each member has an **age key pair**. The private half stays on that member's computer, protected by their own passphrase. The public half (`age1pq1...`, a post-quantum key) is safe to share.
 - The store holds one random *store key*, encrypted once for every member's public key (the **recipients**). Anyone on the list can open it, and so can read and write every entry.
 - The store is an ordinary folder, so the sync tool just copies it. Keys, config and local state are **not** part of the store and are never synced.
 
@@ -44,7 +44,7 @@ xpass asks for a passphrase of your choice (at least 12 characters, entered twic
 ```text
 Your passphrase-protected key for profile "team" is at <config dir>/keys/team.txt
 Back up that file together with your passphrase. If either is lost, your passwords cannot be recovered.
-Public key (safe to share): age1qyq...
+Public key (safe to share): age1pq1...
 ```
 
 The **config directory** is `~/Library/Application Support/xpass` on macOS, `~/.config/xpass` on Linux and `%AppData%\xpass` on Windows. `keygen` makes only the key; it creates no store and no profile.
@@ -53,14 +53,14 @@ Keep a copy of `keys/team.txt` and your passphrase somewhere safe, such as an of
 
 ## Step 2: Collect the public keys
 
-Each member sends the lead their **public key** (the `age1...` line). It is not secret, so chat or email is fine. What matters is that it really came from that person: a key swapped in transit would let a stranger read the whole store. Confirm each key with its owner over a second channel, such as reading the last 8 characters aloud on a call.
+Each member sends the lead their **public key** (the `age1pq1...` line, about 2000 characters, so paste it whole rather than retyping it). It is not secret, so chat or email is fine. What matters is that it really came from that person: a key swapped in transit would let a stranger read the whole store. Confirm each key with its owner over a second channel, such as reading the last 8 characters aloud on a call.
 
 The lead now has a list, for example:
 
 ```text
-age1alice...   Alice (the lead)
-age1bob...     Bob
-age1carol...   Carol
+age1pq1alice...   Alice (the lead)
+age1pq1bob...     Bob
+age1pq1carol...   Carol
 ```
 
 Everyone must have their own key on the list, **including the lead**.
@@ -70,7 +70,7 @@ Everyone must have their own key on the list, **including the lead**.
 The lead creates the store inside the shared sync folder, naming every public key:
 
 ```bash
-xpass -p team init -d ~/OneDrive/TeamPasswords age1alice... age1bob... age1carol...
+xpass -p team init -d ~/OneDrive/TeamPasswords age1pq1alice... age1pq1bob... age1pq1carol...
 ```
 
 xpass encrypts the store key for all of them. Because you gave public keys it does not generate a key: it uses the one `keygen` made (`Using the key at ...`). It prints a **Store key ID**; the lead sends it to the team now, since members compare it in step 5. Check that it works:
@@ -101,7 +101,7 @@ Only sync the store folder. **Never sync the xpass config directory**; it holds 
 Each other member joins the existing store with the same list of public keys. Use the path where **your** sync tool put the folder:
 
 ```bash
-xpass -p team join -d ~/Dropbox/TeamPasswords age1alice... age1bob... age1carol...
+xpass -p team join -d ~/Dropbox/TeamPasswords age1pq1alice... age1pq1bob... age1pq1carol...
 ```
 
 xpass asks for your passphrase, checks that your key is in the list and opens the store, then prints:
@@ -155,16 +155,34 @@ xpass decrypts the entries, starts `./start-app` with them in its environment, a
 ## Adding a new member
 
 1. The new member runs `xpass -p team keygen` (step 1) and sends the lead (or any member) their public key; confirm it as in step 2.
-2. A member runs `xpass -p team recipients add age1newperson...`. This re-encrypts every entry and leaves the names alone.
+2. A member runs `xpass -p team recipients add age1pq1newperson...`. This re-encrypts every entry and leaves the names alone.
 3. Wait for the sync to finish.
 4. The new member runs `xpass -p team join -d <folder> ...` (step 5), listing the **full** set of keys including their own.
-5. **Every other member** also runs `xpass -p team recipients add age1newperson...` on their own computer. This updates their local list. Until they do, entries they write cannot be read by the new member.
+5. **Every other member** also runs `xpass -p team recipients add age1pq1newperson...` on their own computer. This updates their local list. Until they do, entries they write cannot be read by the new member.
 
 ## Removing a member
 
-1. A member runs `xpass -p team recipients remove age1leaver...`. xpass re-encrypts everything for the remaining people **and replaces the store key**. Every file name changes, so the sync tool will see the whole store replaced; give it time.
+1. A member runs `xpass -p team recipients remove age1pq1leaver...`. xpass re-encrypts everything for the remaining people **and replaces the store key**. Every file name changes, so the sync tool will see the whole store replaced; give it time.
 2. Each remaining member's next command fails with `the store key in ... does not match the one recorded`. This is expected after a removal. In your `config.toml`, delete the `key_id = ...` line of the profile and delete the leaver's key from `recipients`. The next command records the new key. Only do this when you know a removal happened; the same message is also what a swapped key file would cause.
 3. **Change the passwords that matter.** The leaver cannot read anything written from now on, but they can still read any copy of the store they already had, including old versions in the sync history or a backup.
+
+## Moving a team store to post-quantum keys
+
+A team store made before xpass used post-quantum keys is encrypted to X25519 keys (`age1...` without `pq1`), and every command warns about it. age cannot encrypt to both kinds at once, so the whole team moves together. Everyone upgrades xpass first.
+
+1. **Every member** runs `xpass -p team pq keygen`. It adds a post-quantum key to their key file, protected by the same passphrase, and prints its `age1pq1...` public key. The store keeps working as before. Members send the lead their new public key, and the lead confirms each one over a second channel, as in step 2 above.
+2. **The lead** runs `xpass -p team pq switch` with every member's new key, their own included:
+
+   ```bash
+   xpass -p team pq switch age1pq1alice... age1pq1bob... age1pq1carol...
+   ```
+
+   This rotates the store key and re-encrypts everything; the sync tool sees the whole store replaced. A member left out of the list loses access (you are warned first). The lead shares the `Store key ID` it prints.
+3. **Every other member**, once the sync has finished, runs `xpass -p team pq adopt` with the same list and checks the store key ID it shows against the lead's (or passes it with `--key-id`). Until then their commands stop with a message pointing to `pq adopt`.
+
+A member who was not in the list runs `xpass -p team pq adopt` with the list anyway; it prints their new key. A member who has switched adds it with `recipients add`, and the member runs `adopt` again with their key added.
+
+Old copies of the store (sync history, backups, a former member's copy) stay encrypted to the old X25519 keys. Change the passwords that matter most. Each member keeps their old key as `keys/team.x25519-retired.txt` for old backups, and deletes it once those are no longer needed. The details are in the user guide's [Moving to post-quantum keys](user-guide.md#moving-to-post-quantum-keys).
 
 ## If someone loses their key or passphrase
 
@@ -182,6 +200,8 @@ If **every** private key is lost, the store cannot be opened. Keep at least one 
 | `join`: `no store found at ...` | The sync has not finished or the path is wrong. |
 | `join`: `cannot open the store ... with this key` | The store is not encrypted to your key yet. A member must run `recipients add` with your public key; wait for the sync, then retry. |
 | `join`: `your public key ... is not in the recipient list` | Add your own key to the list you pass to `join`. |
+| `warning: profile "team" uses X25519 keys` | The store predates post-quantum keys; see "Moving a team store to post-quantum keys" above. |
+| `... the store now uses post-quantum keys` | The lead ran `pq switch`. Run `xpass -p team pq adopt` with the new list. |
 | Decryption fails for an entry one person wrote | That person's recipient list is out of date. They should run `recipients add` for the new member. |
 
 More messages are in [Troubleshooting](user-guide.md#12-troubleshooting). The details of the three kinds of safety check xpass performs on a synced folder are in [format.md](format.md).

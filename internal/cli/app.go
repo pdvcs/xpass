@@ -65,6 +65,13 @@ type App struct {
 
 	// NewBackend builds the backend for a profile. Tests replace it.
 	NewBackend func(name string, p config.Profile) (backend.Backend, error)
+
+	// unlockedSecret, if set, is the already unlocked age identity of the
+	// selected profile, so that a command that had to open the key file
+	// itself (the `pq` migration) does not ask for the passphrase again.
+	unlockedSecret string
+	// migrating silences the X25519 warning while `pq` commands run.
+	migrating bool
 }
 
 func NewApp() *App {
@@ -125,6 +132,7 @@ func (a *App) Root() *cobra.Command {
 	root.AddCommand(
 		a.initCmd(),
 		a.keygenCmd(),
+		a.passwdCmd(),
 		a.joinCmd(),
 		a.addCmd(),
 		a.generateCmd(),
@@ -144,6 +152,7 @@ func (a *App) Root() *cobra.Command {
 		a.lockCmd(),
 		a.statusCmd(),
 		a.infoCmd(),
+		a.pqCmd(),
 		a.shellCmd(),
 		a.agentCmd(),
 		a.transferCmd("cp", "Copy an entry or a whole prefix", false),
@@ -180,7 +189,7 @@ func (a *App) preRun(cmd *cobra.Command, args []string) error {
 	switch {
 	case cmd.Flag("profile").Changed:
 		a.profileSource = "-p"
-	case cmd.Name() == "init" || cmd.Name() == "keygen" || cmd.Name() == "join":
+	case cmd.Parent() == cmd.Root() && (cmd.Name() == "init" || cmd.Name() == "keygen" || cmd.Name() == "join"):
 		a.profileSource = "fallback"
 	case a.Cfg.DefaultProfile != "":
 		a.Profile = a.Cfg.DefaultProfile
@@ -211,6 +220,9 @@ func (a *App) defaultBackend(name string, p config.Profile) (backend.Backend, er
 		keyPath, err := config.ProfileKeyPath(name)
 		if err != nil {
 			return nil, err
+		}
+		if a.unlockedSecret != "" && name == a.Profile {
+			return backend.NewAgeBackendFromSecret(a.unlockedSecret)
 		}
 		b := backend.NewAgeBackend(name, keyPath, a.Prompt.Passphrase)
 		// If this shell was unlocked, let the agent do the decrypting.
@@ -254,6 +266,7 @@ func (a *App) openStore(mode lockMode) (*store.Store, error) {
 		return nil, err
 	}
 	a.warnIfDataDirOpen(p.DataDir)
+	a.warnIfLegacy(p)
 
 	st := store.NewStore(b, p.DataDir, p.Recipients)
 	statePath, err := config.StatePath(a.Profile)
@@ -303,7 +316,30 @@ func (a *App) checkKey(p config.Profile, id string) error {
 		// A key rotation finished (or was interrupted after its commit point).
 		return update(func(q *config.Profile) { q.KeyID, q.NextKeyID = id, "" })
 	}
+	if p.Backend == "age" && !backend.AllPQ(p.Recipients) && storeIsPQ(p.DataDir) {
+		return fmt.Errorf("the store key in %s does not match the one recorded for profile %q, and the store now uses post-quantum keys: it was probably moved with `xpass pq switch` on another computer; run `xpass pq adopt` here (see `xpass pq status`)", p.DataDir, a.Profile)
+	}
 	return fmt.Errorf("the store key in %s does not match the one recorded for profile %q; the key file may have been replaced (if you re-created the store on purpose, remove key_id from the profile in the config file)", p.DataDir, a.Profile)
+}
+
+// warnIfLegacy warns that an age profile still uses X25519 keys. The age
+// library no longer warns about them itself.
+func (a *App) warnIfLegacy(p config.Profile) {
+	if p.Backend != "age" || a.migrating || len(p.Recipients) == 0 || backend.AllPQ(p.Recipients) {
+		return
+	}
+	fmt.Fprintf(a.Err, "warning: profile %q uses X25519 keys, which are no longer considered safe for long-term secrecy; see `xpass pq status`\n", a.Profile)
+}
+
+// storeIsPQ reports whether the store's key file is encrypted to post-quantum
+// recipients only. It reads the file's header and decrypts nothing.
+func storeIsPQ(dataDir string) bool {
+	data, err := os.ReadFile(store.KeyFile(dataDir))
+	if err != nil {
+		return false
+	}
+	pq, x, other, err := backend.RecipientKinds(data)
+	return err == nil && pq > 0 && x == 0 && other == 0
 }
 
 // warnIfDataDirOpen warns when other users can read the store directory.

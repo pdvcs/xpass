@@ -29,7 +29,10 @@ key's ID, and prints it so you can compare it with the one the creator saw.`,
 				return fmt.Errorf("unknown backend %q (use age or gpg)", backendName)
 			}
 			if backendName == "age" {
-				if err := checkAgeRecipients(args); err != nil {
+				// An existing store may still use X25519 keys (it keeps
+				// working until it is moved with `xpass pq switch`), so both
+				// kinds are accepted here, but not mixed.
+				if _, err := backend.ParseAgeRecipients(args); err != nil {
 					return err
 				}
 			}
@@ -59,12 +62,13 @@ key's ID, and prints it so you can compare it with the one the creator saw.`,
 				if err != nil {
 					return err
 				}
-				mine, err := backend.RecipientOf(secret)
+				pq, legacy, err := backend.RecipientsOf(secret)
 				if err != nil {
 					return err
 				}
-				if !slices.Contains(args, mine) {
-					return fmt.Errorf("your public key %s is not in the recipient list; add it to the list (and ask a member to run `xpass recipients add` for it)", mine)
+				mine := slices.Concat(pq, legacy)
+				if !slices.ContainsFunc(mine, func(r string) bool { return slices.Contains(args, r) }) {
+					return fmt.Errorf("your public key %s is not in the recipient list; add it to the list (and ask a member to run `xpass recipients add` for it)", mine[0])
 				}
 				if b, err = backend.NewAgeBackendFromSecret(secret); err != nil {
 					return err
