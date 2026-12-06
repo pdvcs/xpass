@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/pdvcs/xpass/internal/agent"
@@ -220,57 +218,45 @@ packages there. The idle and maximum times work as for "xpass unlock".`,
 			if err != nil {
 				return err
 			}
+			shellPath := os.Getenv("SHELL")
+			if shellPath == "" {
+				shellPath = "/bin/sh"
+			}
+			// Fail on a missing shell before asking for the passphrase.
+			prog, err := exec.LookPath(shellPath)
+			if err != nil {
+				return fmt.Errorf("could not start %s: %w", shellPath, err)
+			}
 			// Ask before the shell takes over the terminal.
 			secret, err := a.unlockSecret()
 			if err != nil {
 				return err
 			}
 
-			shellPath := os.Getenv("SHELL")
-			if shellPath == "" {
-				shellPath = "/bin/sh"
-			}
-			sh := exec.Command(shellPath)
-			sh.Stdin, sh.Stdout, sh.Stderr = os.Stdin, os.Stdout, os.Stderr
-			sh.Env = append(os.Environ(), "XPASS_SHELL="+a.Profile)
-			if err := sh.Start(); err != nil {
-				return fmt.Errorf("could not start %s: %w", shellPath, err)
-			}
-
-			sock, err := agent.SocketPath(a.Profile, sh.Process.Pid)
+			// This process is about to become the shell, so the agent is tied
+			// to our own PID. Replacing the process discards its memory, and
+			// with it every copy of the passphrase and the identity.
+			pid := os.Getpid()
+			sock, err := agent.SocketPath(a.Profile, pid)
 			if err == nil {
 				err = a.StartAgent(agent.SpawnConfig{
-					Socket: sock, Profile: a.Profile, ShellPID: sh.Process.Pid,
+					Socket: sock, Profile: a.Profile, ShellPID: pid,
 					Idle: idle, Max: max, Secret: secret,
 				})
 			}
 			if err != nil {
-				sh.Process.Kill()
-				sh.Wait()
 				return fmt.Errorf("could not start the agent: %w", err)
 			}
 
-			// While the shell runs, Ctrl-C and friends belong to it; terminate
-			// requests are passed on.
-			sigs := make(chan os.Signal, 4)
-			signal.Notify(sigs, os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
-			defer signal.Stop(sigs)
-			done := make(chan error, 1)
-			go func() { done <- sh.Wait() }()
-			for {
-				select {
-				case s := <-sigs:
-					if s == syscall.SIGTERM || s == syscall.SIGHUP {
-						sh.Process.Signal(s)
-					}
-				case err := <-done:
-					var ee *exec.ExitError
-					if errors.As(err, &ee) && ee.ExitCode() != 0 {
-						return &exitError{code: ee.ExitCode()}
-					}
-					return err
+			env := mergeEnv(os.Environ(), map[string]string{"XPASS_SHELL": a.Profile})
+			err = a.Exec(prog, []string{shellPath}, env) // on Unix, returns only on failure
+			if err != nil {
+				if c := agent.NewClient(sock); c != nil {
+					c.Lock()
 				}
+				return fmt.Errorf("could not start %s: %w", shellPath, err)
 			}
+			return nil
 		},
 	}
 	addUnlockFlags(c)

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -164,27 +164,63 @@ func TestLockAll(t *testing.T) {
 	}
 }
 
-func TestShellCommandUnlocksTheNewShell(t *testing.T) {
+func TestShellCommandReplacesItselfWithAnUnlockedShell(t *testing.T) {
 	h := realAgeHarness(t)
-
-	// A "shell" that records its own PID and the profile, then exits with 3.
 	script := filepath.Join(h.home, "fakeshell.sh")
-	record := filepath.Join(h.home, "record")
-	os.WriteFile(script, []byte("#!/bin/sh\necho \"$$ $XPASS_SHELL\" > '"+record+"'\nexit 3\n"), 0700)
+	os.WriteFile(script, []byte("#!/bin/sh\n"), 0700)
 	t.Setenv("SHELL", script)
+	t.Setenv("XPASS_SHELL", "outer") // as when started from another xpass shell
 
-	_, _, err := h.run("shell", "--for", "2m")
-	var ee *exitError
-	if !errors.As(err, &ee) || ee.code != 3 {
-		t.Fatalf("shell exit = %v, want exit status 3", err)
+	var path string
+	var argv, env []string
+	h.exec = func(p string, a, e []string) error {
+		path, argv, env = p, a, e
+		return nil
 	}
-	b, _ := os.ReadFile(record)
-	fields := strings.Fields(string(b))
-	if len(fields) != 2 || fields[1] != "t" {
-		t.Fatalf("shell saw %q", b)
+	h.mustRun("shell", "--for", "2m")
+
+	if path != script || !slices.Equal(argv, []string{script}) {
+		t.Fatalf("exec %q %q", path, argv)
 	}
-	pid, _ := strconv.Atoi(fields[0])
-	if len(h.spawned) != 1 || h.spawned[0].ShellPID != pid || h.spawned[0].Idle != 2*time.Minute {
-		t.Fatalf("agent was tied to %+v, shell pid %d", h.spawned, pid)
+	var marks []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "XPASS_SHELL=") {
+			marks = append(marks, kv)
+		}
+	}
+	if !slices.Equal(marks, []string{"XPASS_SHELL=t"}) {
+		t.Fatalf("XPASS_SHELL in the new environment = %q", marks)
+	}
+	// The shell takes over this process, so the agent is tied to our PID.
+	if len(h.spawned) != 1 || h.spawned[0].ShellPID != os.Getpid() || h.spawned[0].Idle != 2*time.Minute {
+		t.Fatalf("agent was tied to %+v, own pid %d", h.spawned, os.Getpid())
+	}
+}
+
+func TestShellCommandLocksIfTheShellCannotStart(t *testing.T) {
+	h := realAgeHarness(t)
+	script := filepath.Join(h.home, "fakeshell.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\n"), 0700)
+	t.Setenv("SHELL", script)
+	h.exec = func(string, []string, []string) error { return errors.New("exec refused") }
+
+	if _, _, err := h.run("shell"); err == nil || !strings.Contains(err.Error(), "exec refused") {
+		t.Fatalf("shell = %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if sock, ok := agent.FindSocket("t", os.Getpid()); ok {
+		t.Fatalf("the agent is still listening at %s", sock)
+	}
+}
+
+func TestShellCommandMissingShellAsksNothing(t *testing.T) {
+	h := realAgeHarness(t)
+	t.Setenv("SHELL", filepath.Join(h.home, "no-such-shell"))
+	asked := h.prompt.passphraseAsked
+	if _, _, err := h.run("shell"); err == nil {
+		t.Fatal("a missing shell was accepted")
+	}
+	if h.prompt.passphraseAsked != asked || len(h.spawned) != 0 {
+		t.Fatal("asked for the passphrase or started an agent for a missing shell")
 	}
 }

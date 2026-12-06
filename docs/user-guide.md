@@ -839,7 +839,7 @@ Global flags: `-p, --profile NAME`, `-h, --help`, `-v, --version`.
 
 ### Exit status
 
-`0` success. `1` any error, including `find` with no match and a declined confirmation. `xpass shell` exits with the status of the shell it ran.
+`0` success. `1` any error, including `find` with no match and a declined confirmation. `xpass shell` becomes the shell it starts, so the exit status is the shell's own (for example 137 if the shell is killed with `SIGKILL`).
 
 ### Limits
 

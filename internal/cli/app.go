@@ -90,7 +90,8 @@ func NewApp() *App {
 }
 
 // exitError makes the process exit with a specific status without printing
-// anything, for commands that run another program (xpass shell).
+// anything, for commands that run another program where the process cannot be
+// replaced (xpass run on Windows).
 type exitError struct{ code int }
 
 func (e *exitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }

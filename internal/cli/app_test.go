@@ -126,6 +126,7 @@ type harness struct {
 	// agent support
 	realBackend bool // use the real age/gpg backend selection instead of the fake
 	shellPID    int  // the "shell" commands believe they were started by
+	exec        func(path string, argv, env []string) error
 	agentAuth   agent.Authorizer
 	spawned     []agent.SpawnConfig
 	cancels     []context.CancelFunc
@@ -168,6 +169,9 @@ func (h *harness) app() *App {
 	}
 	a.ShellPID = func() int { return h.shellPID }
 	a.StartAgent = h.startAgent
+	if h.exec != nil {
+		a.Exec = h.exec
+	}
 	a.Clipboard = h.clip
 	a.ScheduleClear = func(sum string, after time.Duration) error {
 		h.scheduled = append(h.scheduled, scheduled{sum, after})

@@ -23,7 +23,9 @@ The agent locks when: `--for` passes without a successful use; `--max` passes (u
 
 ## How it works
 
-`unlock` asks for the passphrase, decrypts the age identity, and starts a small background process (the agent) that holds it. The identity never leaves the agent: callers send ciphertext and get plaintext back. The passphrase and identity reach the agent over a pipe (never the command line).
+`unlock` asks for the passphrase, decrypts the age identity, and starts a small background process (the agent) that holds it. The identity never leaves the agent: callers send ciphertext and get plaintext back. The identity reaches the agent over a pipe (never the command line); the passphrase never leaves the command that asked for it.
+
+`shell` resolves `$SHELL` before asking for the passphrase, decrypts the identity and starts the agent the same way, then **replaces itself with the shell** (`exec`): the shell keeps the same PID, and the operating system discards the old process memory with every copy of the passphrase and identity in it. While the shell runs, the agent is the only process holding the key.
 
 The agent listens on a unix socket in a private (`0700`) per-user directory, named after the profile and the PID of the unlocked shell (`$XDG_RUNTIME_DIR/xpass`, else the user cache directory, else `$TMPDIR/xpass-UID` when those paths are too long for a socket). A command looks for the socket named after **its own parent PID**, so only commands started by that shell find it.
 
