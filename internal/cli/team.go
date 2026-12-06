@@ -42,9 +42,10 @@ To add someone: "xpass team invite NAME" prints a one-time code; they run
 				return err
 			}
 			out := cmd.OutOrStdout()
+			be := a.backendName()
 			if s.Legacy() {
 				for _, r := range s.Recipients() {
-					fmt.Fprintln(out, short(r))
+					fmt.Fprintln(out, recipientLabel(be, r))
 				}
 				fmt.Fprintln(out, "\nThis store does not keep its own member list yet. The next change of members (such as `xpass team approve` or `xpass recipients add`) adds one.")
 				return nil
@@ -58,13 +59,21 @@ To add someone: "xpass team invite NAME" prints a one-time code; they run
 				if t, err := time.Parse(time.RFC3339, m.Added); err == nil {
 					added = "  added " + t.Local().Format("2006-01-02")
 				}
-				fmt.Fprintf(out, "%-20s %s%s\n", name, short(m.Recipient), added)
+				fmt.Fprintf(out, "%-20s %s%s\n", name, recipientLabel(be, m.Recipient), added)
 			}
 			return nil
 		},
 	}
 	team.AddCommand(a.teamInviteCmd(), a.teamInvitesCmd(), a.teamApproveCmd(), a.teamRemoveCmd(), a.teamAcceptCmd())
 	return team
+}
+
+// backendName is the active profile's backend, or "age" if it cannot be read.
+func (a *App) backendName() string {
+	if p, err := config.GetProfile(a.Cfg, a.Profile); err == nil {
+		return p.Backend
+	}
+	return "age"
 }
 
 func (a *App) teamRemoveCmd() *cobra.Command {
@@ -89,7 +98,7 @@ func (a *App) teamRemoveCmd() *cobra.Command {
 					return err
 				}
 				remove = append(remove, m.Recipient)
-				labels = append(labels, memberLabel(m))
+				labels = append(labels, memberLabel(a.backendName(), m))
 			}
 			if err := a.confirm(fmt.Sprintf("Remove %s? This rotates the store key and re-encrypts every entry.", strings.Join(labels, ", ")), force); err != nil {
 				return err
@@ -454,11 +463,11 @@ func (a *App) teamApprove(cmd *cobra.Command, force bool) error {
 			continue
 		}
 		if slices.Contains(s.Recipients(), r) {
-			fmt.Fprintf(out, "%s (%s) is already a member.\n", inv.Name, short(r))
+			fmt.Fprintf(out, "%s (%s) is already a member.\n", inv.Name, recipientLabel(p.Backend, r))
 			cleanup = append(cleanup, keys)
 			continue
 		}
-		if err := a.confirm(fmt.Sprintf("Add %s (%s) to profile %q? They will be able to read and change every entry.", inv.Name, short(r), a.Profile), force); err != nil {
+		if err := a.confirm(fmt.Sprintf("Add %s (%s) to profile %q? They will be able to read and change every entry.", inv.Name, recipientLabel(p.Backend, r), a.Profile), force); err != nil {
 			fmt.Fprintf(out, "%s was not added (%v); the invite stays open (`xpass team invites --cancel %s` withdraws it).\n", inv.Name, err, inv.Name)
 			keep = append(keep, inv)
 			continue

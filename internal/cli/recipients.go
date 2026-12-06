@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -45,6 +47,61 @@ func short(r string) string {
 		return r
 	}
 	return r[:16] + "..." + r[len(r)-6:]
+}
+
+// fingerprint is a short name for a public key that people can compare by eye
+// or read out: the first 10 bytes of SHA-256 over a fixed label and the
+// recipient string, in hex groups of four ("3f9a-b271-0c5d-e8a4-17f2"). It is
+// derived from the public key only, so every computer shows the same one. A
+// gpg recipient is already a short name (a key ID or an address): it is
+// returned as it is.
+func fingerprint(backendName, r string) string {
+	if backendName != "age" {
+		return r
+	}
+	sum := sha256.Sum256([]byte("xpass recipient fingerprint v1\n" + r))
+	h := hex.EncodeToString(sum[:10])
+	return h[0:4] + "-" + h[4:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20]
+}
+
+// recipientProblems lists what is wrong with the profile's recipients in the
+// config: keys that do not parse (a stray or missing character fails the
+// bech32 checksum), or a mix of post-quantum and X25519 keys. It needs no
+// store and decrypts nothing.
+func recipientProblems(p config.Profile) []string {
+	var out []string
+	if p.Backend != "age" {
+		for i, r := range p.Recipients {
+			if r == "" || strings.HasPrefix(r, "-") || strings.ContainsAny(r, " \t\r\n") {
+				out = append(out, fmt.Sprintf("recipients[%d] (%q) is not a valid recipient", i, r))
+			}
+		}
+		return out
+	}
+	var npq, nx int
+	for i, r := range p.Recipients {
+		_, pq, err := backend.ParseAgeRecipient(r)
+		switch {
+		case err != nil:
+			out = append(out, fmt.Sprintf("recipients[%d] (%s) is not a valid age public key: %v", i, short(r), err))
+		case pq:
+			npq++
+		default:
+			nx++
+		}
+	}
+	if npq > 0 && nx > 0 {
+		out = append(out, "recipients mixes post-quantum (age1pq1...) and X25519 (age1...) keys, which age cannot encrypt to together")
+	}
+	return out
+}
+
+// recipientLabel is the fingerprint and the abbreviated key, for display.
+func recipientLabel(backendName, r string) string {
+	if backendName != "age" {
+		return short(r)
+	}
+	return fingerprint(backendName, r) + "  " + short(r)
 }
 
 func shortList(rs []string) string {
@@ -212,6 +269,10 @@ func (a *App) recipientsCmd() *cobra.Command {
 		Short: "List or change who can decrypt this store",
 		Long: `List the recipients of the profile, or add or remove some.
 
+The list is the full public keys, one per line, so it can be piped or pasted.
+With --fingerprints each line is a short fingerprint and the abbreviated key,
+for comparing keys by eye.
+
 Adding a recipient re-encrypts every entry so the new recipient can read it.
 ` + revocationNote,
 		Args: cobra.NoArgs,
@@ -220,12 +281,21 @@ Adding a recipient re-encrypts every entry so the new recipient can read it.
 			if err != nil {
 				return err
 			}
+			for _, bad := range recipientProblems(p) {
+				fmt.Fprintf(a.Err, "warning: %s\n", bad)
+			}
+			withFP, _ := cmd.Flags().GetBool("fingerprints")
 			for _, r := range p.Recipients {
-				fmt.Fprintln(cmd.OutOrStdout(), r)
+				if withFP {
+					fmt.Fprintln(cmd.OutOrStdout(), recipientLabel(p.Backend, r))
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), r)
+				}
 			}
 			return nil
 		},
 	}
+	list.Flags().Bool("fingerprints", false, "show a short fingerprint and the abbreviated key instead of the full keys")
 
 	add := &cobra.Command{
 		Use:   "add [recipient...]",

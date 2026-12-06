@@ -373,7 +373,7 @@ $ xpass info
 Profile          default (the only profile in the config)
 Config           ~/Library/Application Support/xpass/config.toml
 Backend          age
-Recipients       age1pq1sewrnawg...k8dpk2
+Recipients       3f9a-b271-0c5d-e8a4-17f2  age1pq1sewrnawg...k8dpk2
 Key type         post-quantum (ML-KEM-768 + X25519)
 Store            /home/me/passwords (14 objects)
 Store key        a505b8220dd0002b7b31c6d5241b538f (pinned on this computer)
@@ -384,7 +384,47 @@ Unlocked         no
 Other profiles   none
 ```
 
-`xpass info` shows the profile that commands would use and why (recipients are shortened; `xpass recipients` prints them in full), and where its config, key file, local state and store are. It decrypts nothing and never asks for a passphrase. `xpass info --check` also opens the store (so it asks for the passphrase, unless the terminal is [unlocked](#unlocking-a-terminal)), confirms the store key matches the recorded `key_id`, and counts entries, unreadable objects and entries that went missing. Run it first when something looks wrong.
+`xpass info` shows the profile that commands would use and why (each recipient is shown as its [fingerprint](#fingerprints) and an abbreviated key; `xpass recipients` prints the keys in full), and where its config, key file, local state and store are. It decrypts nothing and never asks for a passphrase. `xpass info --check` also opens the store (so it asks for the passphrase, unless the terminal is [unlocked](#unlocking-a-terminal)), confirms the store key matches the recorded `key_id`, and counts entries, unreadable objects and entries that went missing. Run it first when something looks wrong.
+
+`info` also checks the `recipients` list in `config.toml`: a key that is not valid (a changed, missing or extra character fails the key's checksum) or a mix of post-quantum and X25519 keys is shown as a `Problem` row. `xpass recipients` prints the same problems as warnings.
+
+`info --check` ends with a line saying whether the key in your key file is one the store encrypts to, with its fingerprint, and warns if none is (entries written from this computer would then be unreadable with your key). It uses the key that opening the store has just unlocked, so it asks nothing more; in a terminal [unlocked](#unlocking-a-terminal) with `xpass unlock` the key is not loaded here, and the line says it was not checked.
+
+### What do I need to back up?
+
+```console
+$ xpass info --backup
+Back up (profile: default)
+Must keep
+  Key file     ~/.config/xpass/keys/default.txt           1.2 KiB, passphrase-protected
+  Store        /home/me/passwords                         14 objects, 61.0 KiB
+  Passphrase   not stored anywhere: keep it apart from the key file
+
+Keep if present
+  Old key      ~/.config/xpass/keys/default.x25519-retired.txt   opens backups made before the move to post-quantum keys; 1.2 KiB, passphrase-protected
+
+Optional
+  Config       ~/.config/xpass/config.toml                412 B, saves re-typing the profile settings
+
+Not needed   state/default.json, and invites or join files in state/: local to this computer
+```
+
+`xpass info --backup` lists the files that matter for the profile, with their sizes, and says so if the key file or the store is missing, or if the key file has no passphrase. Like plain `info`, it decrypts nothing and never asks for a passphrase. `--all-profiles` covers every profile instead of just the active one. See [Backup and recovery](#11-backup-and-recovery) for what each item is for.
+
+`--paths` prints only the paths, one per line, for tools that read a file list:
+
+```bash
+xpass info --backup --paths=key   | tar -czf xpass-key.tgz -T -      # key files
+xpass info --backup --paths=store | tar -czf xpass-store.tgz -T -    # the store folder
+xpass info --backup --paths       | tar -czf xpass-all.tgz -T -      # everything, including config.toml
+```
+
+- The selector is `key` (the key file, plus the old and pending keys if they exist), `store`, `config`, or nothing for all three. Write it as `--paths=key`, with the `=`.
+- Keeping the key and the store in separate archives, in separate places, is better than one archive: a leaked store archive then holds nothing that opens it.
+- `--paths` **fails, and prints no paths**, if a key file it would list is missing, unreadable or not protected by a passphrase (run [`xpass passwd`](#changing-the-passphrase) to add one), and if the store is missing. A backup that silently lacks the key is worse than none. `--paths=store` and `--paths=config` are not affected by the state of the key.
+- `tar` removes the leading `/`, so extract with `-C /` to put the files back in the same place, or into a scratch folder if the other computer's paths differ.
+- `scripts/backup.sh [-p PROFILE]` in the repository does this for you: it shows the report, asks about the key, the store and the config in turn, and writes a separate timestamped `.tgz` for each into the current directory.
+- A `gpg` profile has no key file: `xpass` prints a note on stderr and you back up your GnuPG key as usual.
 
 ---
 
@@ -612,7 +652,7 @@ You have two choices.
 The store keeps its own member list, inside its encrypted key file, so only someone who can open the store can change it. Every command reads it, encrypts what it writes to everyone on it, and brings the computer's copy in `config.toml` up to date. After a change on one computer, the next command on each other computer prints, for example:
 
 ```text
-Team change in profile "team": + laptop (age1pq1qq8x7k...3hd0aq)
+Team change in profile "team": + laptop (7c01-52de-98ab-3f64-e0b1  age1pq1qq8x7k...3hd0aq)
 ```
 
 - **Added a recipient:** nothing to do on the other computers.
@@ -626,12 +666,16 @@ Stores made before xpass kept a member list work as before until their members n
 ## 9. Changing who can decrypt
 
 ```bash
-xpass recipients                       # list
+xpass recipients                       # list, as full public keys (--fingerprints for short ones)
 xpass recipients add RECIPIENT...      # let them decrypt everything (--name NAME labels one in `xpass team`)
 xpass recipients remove RECIPIENT...   # stop encrypting to them, and rotate the store key
 xpass rekey                            # rotate the store key, same recipients
 xpass prune                            # clear leftovers of an interrupted change
 ```
+
+### Fingerprints
+
+A post-quantum public key is about 1,900 characters, so `xpass info`, `xpass team`, the `Team change` notice and `xpass recipients --fingerprints` show each one as a fingerprint such as `3f9a-b271-0c5d-e8a4-17f2`, followed by the key's first and last characters. Everyone who has the same key sees the same fingerprint, so you can read it out or compare it in a chat to check that a key was not swapped on its way to you. `xpass join` prints the new member's fingerprint and `xpass team approve` asks about the same one, so the two people can compare before the member is added. It is the first 10 bytes of the SHA-256 of the public key (with a fixed label), and it cannot be used in place of the key: commands such as `recipients add` still need the full key. `xpass recipients` without the flag prints the full keys, one per line, so its output can be piped or pasted. `gpg` recipients are already short and are shown as they are.
 
 `recipients add` re-encrypts every entry for the larger list. Names do not change.
 
@@ -756,11 +800,12 @@ Run `xpass trust-current PATH` to accept it on purpose (`--all` for everything, 
 
 ## 11. Backup and recovery
 
-What to keep:
+What to keep (`xpass info --backup` lists these for your profile, see [What do I need to back up?](#what-do-i-need-to-back-up)):
 
 1. **The key file** (`keys/<profile>.txt`) and **your passphrase**. Without both, the passwords cannot be recovered; there is no reset. Keep the passphrase somewhere other than the key file (memory, a sealed note).
 2. **The store folder.** It is safe to back up anywhere: it contains nothing readable without the key.
-3. Optionally `config.toml`, to save re-typing profile settings. It holds no secrets (public keys, paths and a fingerprint).
+3. `keys/<profile>.x25519-retired.txt` and `keys/<profile>.pq-pending.txt` if they exist, left by a [move to post-quantum keys](#moving-to-post-quantum-keys). The first opens backups made before the move; the second exists only until the move is finished.
+4. Optionally `config.toml`, to save re-typing profile settings. It holds no secrets (public keys, paths and a fingerprint).
 
 For `gpg` profiles, back up your GnuPG key the way you normally would.
 
@@ -808,6 +853,8 @@ Messages are shown in part; look for the key words. `xpass info` (and `xpass inf
 | Message | Meaning and fix |
 |---|---|
 | `the store key in DIR does not match the one recorded for profile ...` | The key file in the store is not the one this computer pinned, and it does not show that it was made by someone who held that key. Rotations made by current xpass are taken over on their own, so treat this as tampering unless the store was re-created, or rotated by an older xpass ([section 8](#keeping-computers-consistent)). |
+| `warning: the recipients of profile "X" in config.toml did not match the store's member list, and were replaced from it` | `config.toml` listed other recipients than the store's member list, and the list itself had not changed, so something edited the config (a typo, a script, an old copy put back). xpass used the store's list and fixed the config; the warning names any key that was not valid. Find out what changed the file. |
+| `the recipients of profile "X" in config.toml are not valid` | The same damage on a store that has no member list of its own (see [section 8](#8-using-more-than-one-computer)), so xpass cannot repair it. Put back the correct public keys (a member's `xpass recipients` prints them) or restore `config.toml` from a backup. Nothing is changed until you do. |
 | `Team change in profile "X": + Bob (...)` | Another member changed the member list. For your information; this computer is already up to date. |
 | `the member list in DIR is older than one this computer has already seen` | An old copy of the key file was put back. Ask your team. If you restored a backup on purpose, delete `roster_gen` from the profile in `config.toml`. |
 | `the store key ... was replaced and the new member list adds ...; run xpass team accept` | A rotation added someone this computer has not seen. Run `xpass team accept` in a terminal and check the change with your team. |

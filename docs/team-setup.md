@@ -91,7 +91,7 @@ xpass -p acme join -d ~/Dropbox/TeamPasswords
 and types the code when asked. Separators can be spaces, `-`, `.` or `,`, case does not matter, and the first 4 letters of each word are enough; a mistyped word is caught. If they have no `acme` key yet, `join` creates one and asks them to choose a passphrase (back it up as in step 1). Then it asks to join and waits:
 
 ```text
-Asked to join. Your public key is age1pq1qq8x7k...3hd0aq; the member who invited you sees the same when approving.
+Asked to join. Your public key is 7c01-52de-98ab-3f64-e0b1  age1pq1qq8x7k...3hd0aq; the member who invited you sees the same when approving.
 Waiting to be approved and for the folder to sync. You can stop with Ctrl-C and run the same command later to continue.
 ```
 
@@ -103,11 +103,11 @@ Once the folder has synced, the lead runs:
 xpass -p acme team approve
 ```
 
-It asks `Add Bob (age1pq1qq8x7k...3hd0aq) to profile "acme"?` for each member who answered. After it re-encrypts the store and the folder syncs again, each member's waiting `join` finishes:
+It asks `Add Bob (7c01-52de-98ab-3f64-e0b1  age1pq1qq8x7k...3hd0aq) to profile "acme"?` for each member who answered. The fingerprint is the same on both sides, so if you want to be sure the answer really came from Bob, ask him to read his out (it is in the `join` output, and `xpass recipients --fingerprints` shows it too) before you confirm. After it re-encrypts the store and the folder syncs again, each member's waiting `join` finishes:
 
 ```text
 Joined the store at /Users/bob/Dropbox/TeamPasswords as profile "acme".
-Members: Alice (age1pq1x9w2m4...k7f3pq), Bob (age1pq1qq8x7k...3hd0aq) (you)
+Members: Alice (a41e-07c9-5b2d-90f8-6d33  age1pq1x9w2m4...k7f3pq), Bob (7c01-52de-98ab-3f64-e0b1  age1pq1qq8x7k...3hd0aq) (you)
 ```
 
 `join` checks that the store is the one the invite was made for, so there is no key ID to compare. If a code was answered from two different keys, `approve` adds nobody for it and says the code leaked; make a new invite and send it more privately.

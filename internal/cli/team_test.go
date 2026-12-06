@@ -65,7 +65,7 @@ func TestMemberAddedElsewhereIsFollowed(t *testing.T) {
 	h.mustRun("-p", "a", "recipients", "add", "--force", "--name", "Bob", rb)
 	h.warn.Reset()
 	h.mustRun("-p", "c", "show", "x")
-	if !strings.Contains(h.warn.String(), `Team change in profile "c": + Bob (`+short(rb)+")") {
+	if !strings.Contains(h.warn.String(), `Team change in profile "c": + Bob (`+recipientLabel("age", rb)+")") {
 		t.Fatalf("no team change reported: %q", h.warn.String())
 	}
 	if p := profileOf(t, "c"); !slices.Equal(p.Recipients, []string{ra, rc, rb}) || p.RosterGen != 2 {
@@ -94,7 +94,7 @@ func TestMemberAddedElsewhereIsFollowed(t *testing.T) {
 		t.Fatalf("recipients after a change from an outdated config: %v", shortList(p.Recipients))
 	}
 	out := h.mustRun("-p", "a", "team")
-	if !strings.Contains(out, "Bob") || !strings.Contains(out, short(rd)) || strings.Count(out, "\n") != 4 {
+	if !strings.Contains(out, "Bob") || !strings.Contains(out, short(rd)) || !strings.Contains(out, fingerprint("age", rd)) || strings.Count(out, "\n") != 4 {
 		t.Fatalf("team = %q", out)
 	}
 }
@@ -121,7 +121,7 @@ func TestRemovalElsewhereIsAccepted(t *testing.T) {
 	if p.KeyID == oldID || p.KeyID != profileOf(t, "a").KeyID || !slices.Equal(p.Recipients, []string{ra, rc}) {
 		t.Fatalf("c after removal: %+v", p)
 	}
-	if !strings.Contains(h.warn.String(), "- "+short(rb)) {
+	if !strings.Contains(h.warn.String(), "- "+recipientLabel("age", rb)) {
 		t.Fatalf("removal not reported: %q", h.warn.String())
 	}
 }
@@ -192,6 +192,16 @@ func TestVersion1StoreIsUpgradedOnConfirmation(t *testing.T) {
 	head, payload := keyPayload(t, dataDir)
 	writeKeyPayload(t, dataDir, head, append([]byte{1}, payload[1:33]...))
 	h.addLegacyProfile("a", dataDir, []string{ra, rc}, profileOf(t, "a").KeyID)
+	// A computer that only ever used the version 1 store has no member list
+	// generation on record.
+	if _, err := config.Update(func(c *config.Config) error {
+		p := c.Profiles["c"]
+		p.RosterGen = 0
+		c.Profiles["c"] = p
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	if out := h.mustRun("-p", "a", "team"); !strings.Contains(out, "does not keep its own member list") {
 		t.Fatalf("team on a version 1 store = %q", out)
@@ -214,7 +224,7 @@ func TestVersion1StoreIsUpgradedOnConfirmation(t *testing.T) {
 	}
 	h.warn.Reset()
 	h.mustRun("-p", "c", "show", "x")
-	if !strings.Contains(h.warn.String(), "+ "+short(rb)) {
+	if !strings.Contains(h.warn.String(), "+ "+recipientLabel("age", rb)) {
 		t.Fatalf("c after upgrade: %q", h.warn.String())
 	}
 }
@@ -283,7 +293,7 @@ func TestJoinWithInviteCode(t *testing.T) {
 	if !strings.Contains(out, "Added Bob") {
 		t.Fatalf("approve = %q", out)
 	}
-	if last := h.prompt.asked[len(h.prompt.asked)-1]; !strings.Contains(last, "Add Bob (age1pq1") {
+	if last := h.prompt.asked[len(h.prompt.asked)-1]; !regexp.MustCompile(`Add Bob \([0-9a-f]{4}(-[0-9a-f]{4}){4}  age1pq1`).MatchString(last) {
 		t.Fatalf("approve asked %q", last)
 	}
 	if left, _ := os.ReadDir(invite.Dir(dataDir)); len(left) != 0 {
@@ -291,7 +301,7 @@ func TestJoinWithInviteCode(t *testing.T) {
 	}
 
 	out = h.mustRun("-p", "bob", "join", "-d", dataDir)
-	if !strings.Contains(out, "Joined the store") || !strings.Contains(out, "Alice (age1pq1") || !strings.Contains(out, "Bob (age1pq1") || !strings.Contains(out, "(you)") {
+	if !strings.Contains(out, "Joined the store") || !regexp.MustCompile(`Alice \([0-9a-f]{4}(-[0-9a-f]{4}){4}  age1pq1`).MatchString(out) || !regexp.MustCompile(`Bob \([0-9a-f]{4}(-[0-9a-f]{4}){4}  age1pq1`).MatchString(out) || !strings.Contains(out, "(you)") {
 		t.Fatalf("join after approval = %q", out)
 	}
 	bob, alice := profileOf(t, "bob"), profileOf(t, "alice")

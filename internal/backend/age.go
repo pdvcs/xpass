@@ -243,6 +243,22 @@ func unwrapIdentity(data []byte, passphrase []byte) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// LoadedRecipients returns the public recipients of the identities this
+// backend has already unlocked. ok is false when none are in memory (nothing
+// has been decrypted here yet, or an agent did the decrypting), because
+// getting them would mean asking for the passphrase.
+func (b *AgeBackend) LoadedRecipients() (pq, legacy []string, ok bool) {
+	for _, id := range b.identities {
+		switch x := id.(type) {
+		case *age.HybridIdentity:
+			pq = append(pq, x.Recipient().String())
+		case *age.X25519Identity:
+			legacy = append(legacy, x.Recipient().String())
+		}
+	}
+	return pq, legacy, len(pq)+len(legacy) > 0
+}
+
 func (b *AgeBackend) loadIdentities() error {
 	if b.identities != nil {
 		return nil

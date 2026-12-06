@@ -3,6 +3,8 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,5 +332,165 @@ func TestInitRacesLeaveOneProfile(t *testing.T) {
 	}
 	if len(profileOf(t, "first").Recipients) != 1 {
 		t.Fatal("profile damaged")
+	}
+}
+
+func TestRecipientFingerprints(t *testing.T) {
+	h, alice := recipientsHarness(t)
+
+	fp := fingerprint("age", alice)
+	if !regexp.MustCompile(`^[0-9a-f]{4}(-[0-9a-f]{4}){4}$`).MatchString(fp) {
+		t.Fatalf("fingerprint = %q", fp)
+	}
+	if fp == fingerprint("age", newRecipient(t)) {
+		t.Error("different keys share a fingerprint")
+	}
+	if fingerprint("gpg", "alice@example.org") != "alice@example.org" {
+		t.Error("a gpg recipient should be shown as it is")
+	}
+
+	want := fp + "  " + short(alice) + "\n"
+	if got := h.mustRun("recipients", "--fingerprints"); got != want {
+		t.Errorf("recipients --fingerprints = %q, want %q", got, want)
+	}
+	// Without the flag the output is still the bare key, for scripts.
+	if got := h.mustRun("recipients"); got != alice+"\n" {
+		t.Errorf("recipients = %q", got)
+	}
+	if out := h.mustRun("info"); !strings.Contains(out, fp+"  "+short(alice)) {
+		t.Errorf("info does not show the fingerprint %s:\n%s", fp, out)
+	}
+}
+
+// corrupt changes one character in the middle of a key, as a typo or a stray
+// edit would. The bech32 checksum no longer matches.
+func corrupt(r string) string {
+	c := byte('q')
+	if r[40] == 'q' {
+		c = 'p'
+	}
+	return r[:40] + string(c) + r[41:]
+}
+
+func TestRecipientProblems(t *testing.T) {
+	good := newRecipient(t)
+	prof := func(be string, rs ...string) config.Profile { return config.Profile{Backend: be, Recipients: rs} }
+
+	if got := recipientProblems(prof("age", good)); len(got) != 0 {
+		t.Errorf("a valid key has problems: %v", got)
+	}
+	for name, bad := range map[string]string{
+		"changed character": corrupt(good),
+		"truncated":         good[:len(good)-1],
+		"extra character":   good + "q",
+		"empty":             "",
+		"whitespace":        good + " ",
+	} {
+		got := recipientProblems(prof("age", good, bad))
+		if len(got) != 1 || !strings.Contains(got[0], "recipients[1]") {
+			t.Errorf("%s: problems = %v", name, got)
+		}
+	}
+	x := "age1" + strings.Repeat("q", 58)
+	if got := recipientProblems(prof("age", x)); len(got) != 1 {
+		t.Errorf("a made-up X25519 key should not parse: %v", got)
+	}
+	if got := recipientProblems(prof("gpg", "alice@example.org", "0xABCDEF01")); len(got) != 0 {
+		t.Errorf("gpg recipients flagged: %v", got)
+	}
+	if got := recipientProblems(prof("gpg", "bad key")); len(got) != 1 {
+		t.Errorf("gpg recipient with a space: %v", got)
+	}
+}
+
+func TestCorruptConfigRecipientIsRepairedFromTheMemberList(t *testing.T) {
+	h, dataDir, ra, rc := teamStore(t)
+	before := profileOf(t, "c")
+	h.addLegacyProfile("c", dataDir, []string{corrupt(ra), rc}, before.KeyID)
+	if _, err := config.Update(func(c *config.Config) error {
+		p := c.Profiles["c"]
+		p.RosterGen = before.RosterGen
+		c.Profiles["c"] = p
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if out := h.mustRun("-p", "c", "info"); !strings.Contains(out, "Problem") || !strings.Contains(out, "recipients[0]") {
+		t.Errorf("info does not show the problem:\n%s", out)
+	}
+
+	h.warn.Reset()
+	if got := h.mustRun("-p", "c", "show", "x"); got != "pw\n" {
+		t.Fatalf("show = %q", got)
+	}
+	w := h.warn.String()
+	if !strings.Contains(w, "did not match the store's member list") || !strings.Contains(w, "not a valid age public key") || strings.Contains(w, "Team change") {
+		t.Errorf("warning = %q", w)
+	}
+	if p := profileOf(t, "c"); !slices.Equal(p.Recipients, []string{ra, rc}) {
+		t.Errorf("config not repaired: %v", p.Recipients)
+	}
+
+	h.warn.Reset()
+	h.mustRun("-p", "c", "show", "x")
+	if strings.Contains(h.warn.String(), "member list") {
+		t.Errorf("warned again after the repair: %q", h.warn.String())
+	}
+}
+
+func TestCorruptConfigRecipientStopsAStoreWithoutAMemberList(t *testing.T) {
+	h, dataDir, ra, rc := teamStore(t)
+	head, payload := keyPayload(t, dataDir)
+	writeKeyPayload(t, dataDir, head, append([]byte{1}, payload[1:33]...))
+	h.addLegacyProfile("a", dataDir, []string{corrupt(ra), rc}, profileOf(t, "a").KeyID)
+
+	_, _, err := h.run("-p", "a", "show", "x")
+	if err == nil || !strings.Contains(err.Error(), "not valid") || !strings.Contains(err.Error(), "member list of its own") {
+		t.Fatalf("err = %v", err)
+	}
+	// Nothing was changed.
+	if p := profileOf(t, "a"); p.Recipients[0] != corrupt(ra) {
+		t.Errorf("config was rewritten: %v", p.Recipients)
+	}
+}
+
+type stubKeyHolder struct{ pq, legacy []string }
+
+func (stubKeyHolder) Encrypt(p []byte, _ []string) ([]byte, error) { return p, nil }
+func (stubKeyHolder) Decrypt(c []byte) ([]byte, error)             { return c, nil }
+func (s stubKeyHolder) LoadedRecipients() ([]string, []string, bool) {
+	return s.pq, s.legacy, len(s.pq)+len(s.legacy) > 0
+}
+
+func TestInfoCheckKeyHolder(t *testing.T) {
+	mine, other := newRecipient(t), newRecipient(t)
+	a := NewApp()
+
+	a.lastBackend = stubKeyHolder{pq: []string{mine}}
+	if got := a.infoCheckKeyHolder([]string{other, mine}); !strings.Contains(got, "your key is a recipient of the store: "+fingerprint("age", mine)) {
+		t.Errorf("member: %q", got)
+	}
+	if got := a.infoCheckKeyHolder([]string{other}); !strings.HasPrefix(got, "WARNING: none of the keys in your key file") {
+		t.Errorf("not a member: %q", got)
+	}
+	a.lastBackend = stubKeyHolder{}
+	if got := a.infoCheckKeyHolder([]string{mine}); !strings.Contains(got, "not checked") || !strings.Contains(got, "unlock") {
+		t.Errorf("identity not in memory: %q", got)
+	}
+	a.lastBackend = fakeBackend{}
+	if got := a.infoCheckKeyHolder([]string{mine}); !strings.Contains(got, "not checked") {
+		t.Errorf("backend without a key file: %q", got)
+	}
+}
+
+func TestInfoCheckReportsKeyHolderWithTheRealBackend(t *testing.T) {
+	h := newHarness(t)
+	h.realBackend = true
+	h.mustRun("init", "--dir", filepath.Join(h.home, "store"))
+	out := h.mustRun("info", "--check")
+	p := profileOf(t, "default")
+	if !strings.Contains(out, "your key is a recipient of the store: "+fingerprint("age", p.Recipients[0])) {
+		t.Errorf("info --check:\n%s", out)
 	}
 }

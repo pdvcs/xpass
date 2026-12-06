@@ -177,7 +177,7 @@ func (a *App) joinWithCode(cmd *cobra.Command, noWait bool) error {
 		if err := saveJoinState(a.Profile, st); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Asked to join. Your public key is %s; the member who invited you sees the same when approving.\n", short(mine))
+		fmt.Fprintf(out, "Asked to join. Your public key is %s; the member who invited you sees the same when approving.\n", recipientLabel("age", mine))
 		if createdKey {
 			fmt.Fprintf(out, "Your passphrase-protected key is at %s. Back up that file together with your passphrase.\n", keyPath)
 		}
@@ -214,7 +214,7 @@ func (a *App) joinWithCode(cmd *cobra.Command, noWait bool) error {
 
 	var names []string
 	for _, m := range info.Members {
-		n := memberLabel(m)
+		n := memberLabel("age", m)
 		if m.Recipient == mine {
 			n += " (you)"
 		}

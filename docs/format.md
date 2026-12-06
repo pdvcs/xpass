@@ -259,3 +259,11 @@ The security of both tools rests on the same two things: the strength of the key
 The key file payload is version 2 (with the member list); version 1 payloads are still read and are rewritten as version 2 on the first change of members, after the user confirms. xpass releases from before member lists refuse a version 2 key file as "created by a newer xpass". Filenames and the entry envelope did not change.
 
 Format version 1 is not compatible with stores made before it (their key payload is a raw 32 bytes and entries have no MAC). `xpass` reports this and does not attempt to read them. The entry envelope has since moved to version 2 (adding the counter); version 1 envelopes are still read. A change to any construction above must bump the relevant version byte.
+
+## Recipients in the config
+
+With a version 2 key file the member list, not `recipients` in `config.toml`, decides who entries are encrypted to; each time the store key is read, `recipients` is replaced from the member list. If the config's list did not parse (age recipients are bech32, so a changed, missing or extra character fails the checksum), or differs while the member list's `gen` is the one this computer last recorded, the replacement is reported as a warning. For a version 1 key file the config is the only source, so a list that does not parse stops the command before anything is encrypted.
+
+## Recipient fingerprints
+
+`xpass info` and `xpass recipients --fingerprints` show an age recipient as `hex(SHA-256("xpass recipient fingerprint v1\n" || recipient)[0:10])` in five groups of four hex digits. It is only for display and comparison by people; nothing reads it back, so it is not part of any stored format.

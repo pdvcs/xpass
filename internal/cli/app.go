@@ -55,6 +55,9 @@ type App struct {
 
 	// stores opened with a lock, released by Close.
 	locked []*store.Store
+	// lastBackend is the backend of the store opened most recently, so that
+	// `info --check` can ask it which keys it holds without a second prompt.
+	lastBackend backend.Backend
 
 	// Exec starts the program for `run`, replacing this process where the OS
 	// allows. Tests replace it.
@@ -276,6 +279,7 @@ func (a *App) openStore(mode lockMode) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.lastBackend = b
 	a.warnIfDataDirOpen(p.DataDir)
 	a.warnIfLegacy(p)
 

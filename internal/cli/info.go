@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -18,7 +19,8 @@ import (
 )
 
 func (a *App) infoCmd() *cobra.Command {
-	var check bool
+	var check, backup, allProfiles bool
+	var paths string
 	c := &cobra.Command{
 		Use:   "info",
 		Short: "Show the active profile and where its files are",
@@ -26,13 +28,35 @@ func (a *App) infoCmd() *cobra.Command {
 state and store live. Nothing is decrypted, so it never asks for a passphrase.
 
 With --check it also opens the store (which may ask for the passphrase unless
-this terminal is unlocked) and verifies the store key and the entries' names.`,
+this terminal is unlocked) and verifies the store key and the entries' names.
+
+With --backup it lists what to back up (the key file, the store, and the
+optional config), with sizes and a warning for anything that is missing or
+not protected by a passphrase. --paths prints just the paths, one per line,
+for tar -T - or similar: --paths=key, --paths=store or --paths=config select
+one group, and --paths alone prints them all. It fails if a key file is
+missing or has no passphrase. --all-profiles covers every profile.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			pathsSet := cmd.Flags().Changed("paths")
+			switch {
+			case backup && check:
+				return errors.New("--backup and --check cannot be combined")
+			case !backup && (pathsSet || allProfiles):
+				return errors.New("--paths and --all-profiles need --backup")
+			case pathsSet && !validSelector(paths):
+				return fmt.Errorf("unknown --paths value %q: use key, store or config (or no value for all)", paths)
+			case backup:
+				return a.infoBackup(cmd.OutOrStdout(), cmd.ErrOrStderr(), allProfiles, paths, pathsSet)
+			}
 			return a.info(cmd, check)
 		},
 	}
 	c.Flags().BoolVar(&check, "check", false, "open the store and verify it (may ask for the passphrase)")
+	c.Flags().BoolVar(&backup, "backup", false, "list what to back up")
+	c.Flags().StringVar(&paths, "paths", "", "with --backup: print only paths, one per line (key, store or config; default all)")
+	c.Flags().Lookup("paths").NoOptDefVal = selAll
+	c.Flags().BoolVar(&allProfiles, "all-profiles", false, "with --backup: cover every profile")
 	return c
 }
 
@@ -85,6 +109,9 @@ func (a *App) info(cmd *cobra.Command, check bool) error {
 
 func (a *App) infoProfile(row func(k, v string), p config.Profile) {
 	row("Backend", p.Backend)
+	for _, bad := range recipientProblems(p) {
+		row("Problem", bad)
+	}
 	switch len(p.Recipients) {
 	case 0:
 		row("Recipients", "none")
@@ -94,7 +121,8 @@ func (a *App) infoProfile(row func(k, v string), p config.Profile) {
 			if i == 0 {
 				k = "Recipients"
 			}
-			row(k, short(r)) // `xpass recipients` prints them in full
+			// `xpass recipients` prints the keys in full
+			row(k, recipientLabel(p.Backend, r))
 		}
 	}
 	if p.Backend == "age" && len(p.Recipients) > 0 {
@@ -219,6 +247,7 @@ func (a *App) infoCheck(out io.Writer) error {
 	fmt.Fprintln(out)
 	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintf(tw, "Check\tstore key decrypted, matches key_id %s\n", s.KeyID())
+	fmt.Fprintf(tw, "\t%s\n", a.infoCheckKeyHolder(s.Recipients()))
 	fmt.Fprintf(tw, "\t%d entr%s, %d unreadable object%s, %d entr%s missing since last seen\n",
 		len(paths), plural(len(paths), "y", "ies"),
 		len(unreadable), plural(len(unreadable), "", "s"),
@@ -232,4 +261,29 @@ func (a *App) infoCheck(out io.Writer) error {
 			"They were deleted elsewhere, or removed by someone with access to the store folder.\n", preview(missing, 5))
 	}
 	return nil
+}
+
+// infoCheckKeyHolder says whether the key in this computer's key file is one
+// the store encrypts new entries to. If it is not, entries written from here
+// on cannot be read with this key. Nothing is asked: it uses the identity
+// that opening the store already unlocked, if there is one in memory.
+func (a *App) infoCheckKeyHolder(recipients []string) string {
+	type loaded interface {
+		LoadedRecipients() (pq, legacy []string, ok bool)
+	}
+	l, isAge := a.lastBackend.(loaded)
+	if !isAge {
+		return "your key is a recipient: not checked (this backend has no key file)"
+	}
+	pq, legacy, ok := l.LoadedRecipients()
+	if !ok {
+		return "your key is a recipient: not checked (a terminal unlocked with `xpass unlock` decrypts without loading the key here; run this where it is locked)"
+	}
+	for _, mine := range append(pq, legacy...) {
+		if slices.Contains(recipients, mine) {
+			return "your key is a recipient of the store: " + fingerprint("age", mine)
+		}
+	}
+	return "WARNING: none of the keys in your key file is a recipient of this store, so entries written from here cannot be read with it; " +
+		"check the recipients in config.toml (`xpass recipients --fingerprints`)"
 }

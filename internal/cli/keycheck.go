@@ -26,6 +26,14 @@ import (
 //     Refused.
 //   - Anything else: the key file was replaced. Refused, as before.
 func (a *App) checkKey(p config.Profile, info store.KeyInfo) error {
+	// A recipient in config.toml that does not parse (a stray character, say)
+	// is harmless when the store keeps its own member list: that list is used
+	// and the config is repaired below. A store without one has nothing else
+	// to go by, so stop with a clear message before anything is encrypted.
+	bad := recipientProblems(p)
+	if len(bad) > 0 && info.Legacy {
+		return fmt.Errorf("the recipients of profile %q in config.toml are not valid: %s. This store keeps no member list of its own, so xpass cannot repair them: put back the correct public keys (a member's `xpass recipients` prints them) or restore config.toml from a backup", a.Profile, strings.Join(bad, "; "))
+	}
 	next := p
 	rotated := false
 	switch {
@@ -56,12 +64,12 @@ func (a *App) checkKey(p config.Profile, info store.KeyInfo) error {
 		members := info.Recipients()
 		for _, m := range info.Members {
 			if !slices.Contains(p.Recipients, m.Recipient) {
-				added = append(added, memberLabel(m))
+				added = append(added, memberLabel(p.Backend, m))
 			}
 		}
 		for _, r := range p.Recipients {
 			if !slices.Contains(members, r) {
-				removed = append(removed, short(r))
+				removed = append(removed, recipientLabel(p.Backend, r))
 			}
 		}
 		if rotated && len(added) > 0 {
@@ -86,6 +94,22 @@ func (a *App) checkKey(p config.Profile, info store.KeyInfo) error {
 			return err
 		}
 		a.Cfg = cfg
+	}
+	// The config listed other recipients than the store's member list, and
+	// the list has not changed since this computer last saw it, so this is no
+	// team change: something edited config.toml (or an old copy came back).
+	// Say so, because the repair is otherwise invisible.
+	if drift := p.KeyID != "" && p.RosterGen != 0 && info.Gen == p.RosterGen && !rotated &&
+		!info.Legacy && (len(added) > 0 || len(removed) > 0 || len(bad) > 0); drift {
+		msg := fmt.Sprintf("warning: the recipients of profile %q in config.toml did not match the store's member list, and were replaced from it", a.Profile)
+		if len(bad) > 0 {
+			msg += " (" + strings.Join(bad, "; ") + ")"
+		}
+		fmt.Fprintln(a.Err, msg+". If you did not edit config.toml, find out what did.")
+		return nil
+	}
+	if len(bad) > 0 && !info.Legacy {
+		fmt.Fprintf(a.Err, "warning: the recipients of profile %q in config.toml were not valid (%s) and were replaced from the store's member list\n", a.Profile, strings.Join(bad, "; "))
 	}
 	if p.KeyID != "" && (len(added) > 0 || len(removed) > 0) {
 		var parts []string
@@ -116,10 +140,10 @@ func (a *App) acceptRotation(p config.Profile, added []string) error {
 	return nil
 }
 
-// memberLabel names a member for messages: "Bob (age1pq1...abcdef)".
-func memberLabel(m store.Member) string {
+// memberLabel names a member for messages: "Bob (3f9a-...-17f2  age1pq1...abcdef)".
+func memberLabel(backendName string, m store.Member) string {
 	if m.Name == "" {
-		return short(m.Recipient)
+		return recipientLabel(backendName, m.Recipient)
 	}
-	return fmt.Sprintf("%s (%s)", m.Name, short(m.Recipient))
+	return fmt.Sprintf("%s (%s)", m.Name, recipientLabel(backendName, m.Recipient))
 }

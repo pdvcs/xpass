@@ -103,3 +103,129 @@ func TestInfoCheck(t *testing.T) {
 		t.Errorf("unexpected check output:\n%s", out)
 	}
 }
+
+func TestInfoBackupReport(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-p", "k", "init")
+	keyPath, _ := config.ProfileKeyPath("k")
+	retired := strings.TrimSuffix(keyPath, ".txt") + ".x25519-retired.txt"
+	asked := h.prompt.passphraseAsked
+
+	out := h.mustRun("-p", "k", "info", "--backup")
+	for _, want := range []string{"Must keep", "Key file", keyPath, "passphrase-protected", "Passphrase", "Store", "Optional", "config.toml", "Not needed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Keep if present") {
+		t.Errorf("no old key exists, but the report lists one:\n%s", out)
+	}
+
+	data, _ := os.ReadFile(keyPath)
+	if err := os.WriteFile(retired, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out = h.mustRun("-p", "k", "info", "--backup")
+	if !strings.Contains(out, "Keep if present") || !strings.Contains(out, retired) {
+		t.Errorf("report should list the old key:\n%s", out)
+	}
+	if h.prompt.passphraseAsked != asked {
+		t.Error("info --backup asked for a passphrase")
+	}
+}
+
+func TestInfoBackupPaths(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-p", "k", "init")
+	keyPath, _ := config.ProfileKeyPath("k")
+	cfgDir, _ := config.ConfigDir()
+	cfg, _ := config.LoadConfig()
+	p, _ := config.GetProfile(cfg, "k")
+
+	lines := func(args ...string) []string {
+		out := h.mustRun(append([]string{"-p", "k", "info", "--backup"}, args...)...)
+		return strings.Split(strings.TrimSpace(out), "\n")
+	}
+	eq := func(got []string, want ...string) {
+		t.Helper()
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	eq(lines("--paths"), keyPath, p.DataDir, filepath.Join(cfgDir, "config.toml"))
+	eq(lines("--paths=key"), keyPath)
+	eq(lines("--paths=store"), p.DataDir)
+	eq(lines("--paths=config"), filepath.Join(cfgDir, "config.toml"))
+
+	retired := strings.TrimSuffix(keyPath, ".txt") + ".x25519-retired.txt"
+	data, _ := os.ReadFile(keyPath)
+	if err := os.WriteFile(retired, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	eq(lines("--paths=key"), keyPath, retired)
+}
+
+func TestInfoBackupPathsRefuseBadKeys(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-p", "k", "init")
+	keyPath, _ := config.ProfileKeyPath("k")
+	good, _ := os.ReadFile(keyPath)
+
+	// A plain age identity must not be backed up.
+	if err := os.WriteFile(keyPath, []byte("AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sel := range []string{"--paths", "--paths=key"} {
+		out, _, err := h.run("-p", "k", "info", "--backup", sel)
+		if err == nil || !strings.Contains(err.Error(), "not passphrase-protected") || out != "" {
+			t.Errorf("%s: err = %v, stdout = %q", sel, err, out)
+		}
+	}
+	// The store alone is fine, and the readable report only warns.
+	if out := h.mustRun("-p", "k", "info", "--backup", "--paths=store"); strings.TrimSpace(out) == "" {
+		t.Error("--paths=store printed nothing")
+	}
+	if out := h.mustRun("-p", "k", "info", "--backup"); !strings.Contains(out, "not passphrase-protected") {
+		t.Errorf("report should warn:\n%s", out)
+	}
+
+	// A missing key file is an error too, not a silent gap in the list.
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.run("-p", "k", "info", "--backup", "--paths=key"); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("missing key: err = %v", err)
+	}
+	if err := os.WriteFile(keyPath, good, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInfoBackupFlagMisuse(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-p", "k", "init")
+	for _, args := range [][]string{
+		{"info", "--paths"},
+		{"info", "--all-profiles"},
+		{"info", "--backup", "--check"},
+		{"info", "--backup", "--paths=nope"},
+	} {
+		if _, _, err := h.run(append([]string{"-p", "k"}, args...)...); err == nil {
+			t.Errorf("%v should fail", args)
+		}
+	}
+}
+
+func TestInfoBackupAllProfiles(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-p", "a", "init")
+	h.mustRun("-p", "b", "init")
+	out := h.mustRun("-p", "a", "info", "--backup", "--all-profiles", "--paths=config")
+	if n := len(strings.Split(strings.TrimSpace(out), "\n")); n != 1 {
+		t.Errorf("config should be listed once, got %d lines:\n%s", n, out)
+	}
+	out = h.mustRun("-p", "a", "info", "--backup", "--all-profiles")
+	if !strings.Contains(out, "profile: a") || !strings.Contains(out, "profile: b") {
+		t.Errorf("both profiles expected:\n%s", out)
+	}
+}
