@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pdvcs/xpass/internal/backend"
@@ -67,17 +68,78 @@ func (a *App) profileRecipients() (config.Profile, error) {
 	return config.GetProfile(a.Cfg, a.Profile)
 }
 
-// reencrypt switches the profile to the given recipients and re-encrypts the
-// store. The config is updated once the store has verified that the change can
-// go ahead and just before the first write. That is safe in both directions (a
+// recipientChange describes a change of who can decrypt the store.
+type recipientChange struct {
+	add, remove []string
+	// set, if not nil, replaces the whole list (used by `pq switch`).
+	set   []string
+	names map[string]string // names for new members
+	// rotate replaces the store key (required when anyone loses access).
+	rotate bool
+	// force skips the question before a version 1 store is upgraded.
+	force bool
+}
+
+// apply computes the new recipient list from the current one.
+func (ch recipientChange) apply(cur []string) []string {
+	if ch.set != nil {
+		return ch.set
+	}
+	var next []string
+	for _, r := range cur {
+		if !contains(ch.remove, r) {
+			next = append(next, r)
+		}
+	}
+	for _, r := range ch.add {
+		if !contains(next, r) {
+			next = append(next, r)
+		}
+	}
+	return next
+}
+
+const upgradeNote = "This also upgrades the store so that it carries its own member list, and other members then follow changes automatically. xpass releases from before member lists cannot open the store afterwards, so every member should update xpass first. Continue?"
+
+// reencrypt changes the profile's recipients and re-encrypts the store. The
+// change is applied to the member list in the store's key file as it is now,
+// not to this computer's possibly outdated copy, so a member added on another
+// computer is never dropped by accident.
+//
+// The config is updated once the store has verified that the change can go
+// ahead and just before the first write. That is safe in both directions (a
 // recipient that is only being added or only being removed never gets more
-// access than intended by an interrupted run), and an interrupted run can be
-// finished by running `xpass rekey`.
-func (a *App) reencrypt(cmd *cobra.Command, recipients []string, rotate bool) error {
+// access than intended by an interrupted run).
+func (a *App) reencrypt(cmd *cobra.Command, ch recipientChange) error {
 	s, err := a.storeExclusive()
 	if err != nil {
 		return err
 	}
+	return a.reencryptStore(cmd, s, ch)
+}
+
+// reencryptStore is reencrypt for a store the caller already opened with the
+// exclusive lock.
+func (a *App) reencryptStore(cmd *cobra.Command, s *store.Store, ch recipientChange) error {
+	if err := s.Load(); err != nil {
+		return err
+	}
+	recipients := ch.apply(s.Recipients())
+	if len(recipients) == 0 {
+		return errors.New("a store needs at least one recipient")
+	}
+	// A version 1 store is still rewritten: that finishes an interrupted
+	// change, whose new recipients are already in the config.
+	if !ch.rotate && !s.Legacy() && slices.Equal(recipients, s.Recipients()) {
+		fmt.Fprintln(cmd.OutOrStdout(), "Nothing to change: the store's member list already has these recipients.")
+		return nil
+	}
+	if s.Legacy() {
+		if err := a.confirm(upgradeNote, ch.force); err != nil {
+			return err
+		}
+	}
+	rotate := ch.rotate
 
 	setProfile := func(fn func(*config.Profile)) error {
 		cfg, err := config.Update(func(c *config.Config) error {
@@ -99,6 +161,7 @@ func (a *App) reencrypt(cmd *cobra.Command, recipients []string, rotate bool) er
 	n, err := s.Reencrypt(store.ReencryptOptions{
 		Recipients: recipients,
 		Rotate:     rotate,
+		Names:      ch.names,
 		BeforeWrite: func() error {
 			configChanged = true
 			return setProfile(func(p *config.Profile) { p.Recipients = recipients })
@@ -112,14 +175,14 @@ func (a *App) reencrypt(cmd *cobra.Command, recipients []string, rotate bool) er
 	})
 	if err != nil {
 		if configChanged {
-			return fmt.Errorf("%w\nThe config already lists the new recipients; run `xpass rekey` to finish bringing the store in line with it", err)
+			return fmt.Errorf("%w\nThe change was not completed and the store still has its previous members; run the command again (afterwards `xpass prune` removes any leftover files)", err)
 		}
 		return err
 	}
-	if rotate {
-		if err := setProfile(func(p *config.Profile) { p.KeyID, p.NextKeyID = s.KeyID(), "" }); err != nil {
-			return err
-		}
+	if err := setProfile(func(p *config.Profile) {
+		p.KeyID, p.NextKeyID, p.RosterGen = s.KeyID(), "", s.Gen()
+	}); err != nil {
+		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Re-encrypted %d entr%s for %d recipient%s.\n", n, plural(n, "y", "ies"), len(recipients), plural(len(recipients), "", "s"))
 	return nil
@@ -191,9 +254,18 @@ Adding a recipient re-encrypts every entry so the new recipient can read it.
 			if err := a.confirm(fmt.Sprintf("Give %s access to every entry in profile %q?", shortList(args), a.Profile), force); err != nil {
 				return err
 			}
-			return a.reencrypt(cmd, next, false)
+			name, _ := cmd.Flags().GetString("name")
+			var names map[string]string
+			if name != "" {
+				if len(args) != 1 {
+					return errors.New("--name labels a single recipient")
+				}
+				names = map[string]string{args[0]: name}
+			}
+			return a.reencrypt(cmd, recipientChange{add: args, names: names, force: force})
 		},
 	}
+	add.Flags().String("name", "", "name to show for the new member in `xpass team`")
 
 	remove := &cobra.Command{
 		Use:   "remove [recipient...]",
@@ -224,7 +296,7 @@ Adding a recipient re-encrypts every entry so the new recipient can read it.
 			if err := a.confirm(fmt.Sprintf("Remove %s? This rotates the store key and re-encrypts every entry.", shortList(args)), force); err != nil {
 				return err
 			}
-			return a.reencrypt(cmd, next, true)
+			return a.reencrypt(cmd, recipientChange{remove: args, rotate: true, force: force})
 		},
 	}
 
@@ -246,15 +318,14 @@ interrupted recipient change.
 All entry names change, so sync tools will see every object replaced.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := a.profileRecipients()
-			if err != nil {
+			if _, err := a.profileRecipients(); err != nil {
 				return err
 			}
 			force, _ := cmd.Flags().GetBool("force")
 			if err := a.confirm(fmt.Sprintf("Rotate the store key of profile %q and re-encrypt every entry?", a.Profile), force); err != nil {
 				return err
 			}
-			return a.reencrypt(cmd, p.Recipients, true)
+			return a.reencrypt(cmd, recipientChange{rotate: true, force: force})
 		},
 	}
 	c.Flags().BoolP("force", "f", false, "Do not ask for confirmation")

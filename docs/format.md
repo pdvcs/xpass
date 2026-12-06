@@ -1,17 +1,19 @@
-# xpass store format (version 1) and threat model
+# xpass store format (version 1, key file version 2) and threat model
 
 ## Layout
 
 ```
 <data_dir>/
-  .xpass_key.enc      the store key, encrypted by the backend
+  .xpass_key.enc      the store key and member list, encrypted by the backend
   objects/
     <filename>        one file per entry
+  .xpass-invites/     open invites and the answers to them (see "Invites")
 ```
 
 Local, per-machine state is kept outside the data directory:
 
-- `<config dir>/xpass/config.toml`: profiles, including `key_id` (see below).
+- `<config dir>/xpass/config.toml`: profiles, including `key_id` and `roster_gen` (see below).
+- `<config dir>/xpass/state/<profile>.invites.json` and `<profile>.join.json`: open invites made here, and a join by invite code that is waiting (see "Invites").
 - `<config dir>/xpass/keys/<profile>.txt`: the age identity, protected by a passphrase (age backend).
 - `<config dir>/xpass/keys/<profile>.pq-pending.txt` and `<profile>.x25519-retired.txt`: only during and after a move to post-quantum keys (see below).
 
@@ -23,7 +25,13 @@ Moving a store does not change anything described below: the key payload, filena
 
 ## Keys
 
-The store key is 32 random bytes (`master`). `.xpass_key.enc` is the backend encryption of `0x01 || master`.
+The store key is 32 random bytes (`master`). `.xpass_key.enc` is the backend encryption of
+
+```
+0x02 || master || body          body = JSON {"gen": N, "members": [...], "prev": [...]}
+```
+
+described under "Member list" below. Version 1 key files (`0x01 || master`, written by xpass releases from before member lists) are still read; they have no member list.
 
 Four values are derived with HKDF-SHA256 (expand only, since `master` is uniformly random), each with its own `info` string, so no key is used for two purposes:
 
@@ -33,6 +41,55 @@ Four values are derived with HKDF-SHA256 (expand only, since `master` is uniform
 | `nonceKey` | `xpass v1 filename nonce` | HMAC-SHA256 key for the filename nonce |
 | `macKey` | `xpass v1 entry mac` | HMAC-SHA256 key authenticating entries |
 | `key_id` (16 bytes, hex) | `xpass v1 key id` | public fingerprint of the store key |
+
+## Member list
+
+The body of a version 2 key file holds:
+
+| Field | Meaning |
+|---|---|
+| `members` | One object per recipient: `recipient` (the public key or gpg ID), optional `name`, `added` (RFC 3339, informational). Entries and the key file are encrypted to exactly these recipients. |
+| `gen` | Counts changes of members and store keys: 1 when the store is created, plus 1 on every `Reencrypt`. |
+| `prev` | The `master` values of up to 8 earlier store keys, newest first. A rotation puts the key it replaces at the front. |
+
+Because the body is inside the encrypted payload, only someone holding the store key can write it, and a rotation can only list an earlier key that its author held.
+
+Each computer keeps a copy of the member list as the profile's `recipients` in `config.toml`, the newest `gen` it has seen as `roster_gen`, and the store key's ID as `key_id`. Every time the key file is decrypted, it is compared with them:
+
+| Key file | Action |
+|---|---|
+| Same `key_id` | Accepted. If `gen` is higher, `recipients` and `roster_gen` are updated and the change is reported (`Team change ...`). |
+| Different `key_id`, and `key_id` (or `next_key_id`) is the ID of one of its `prev` keys | A rotation by someone who held the recorded key. Accepted the same way; if the new list has a recipient not in this computer's `recipients`, the user is asked first. |
+| `gen` lower than `roster_gen` | Refused: an older key file was put back. |
+| Anything else | Refused, as before member lists: the key file was replaced. |
+
+A version 1 key file is checked by `key_id` only; its recipients are the profile's `recipients`. The first `Reencrypt` (after the user confirms) writes version 2. A version 1 key file read where `roster_gen` is already set is refused as a rollback, since it has `gen` 0.
+
+## Invites
+
+`xpass team invite` lets a new member join without public keys being copied by hand. A **code** is 7 words from the BIP-39 English list (2048 words, so 11 bits each): 70 random bits and a 7-bit check (the top bits of `SHA-256("xpass invite check\0" || secret)`) that catches typos. Words are matched on their first 4 letters, which are unique in the list.
+
+```
+K        = scrypt(secret, salt = "xpass invite v1", N = 2^17, r = 8, p = 1, 32 bytes)
+id       = HKDF-Expand(K, "xpass invite v1 id", 16)          hex, names the files
+reqKey   = HKDF-Expand(K, "xpass invite v1 request", 32)     AES-256-GCM
+storeKey = HKDF-Expand(K, "xpass invite v1 store", 32)       HMAC-SHA256
+```
+
+Files in `.xpass-invites/`:
+
+- `<id>.invite`, written by the inviting member: `{"v": 1, "expires": T, "tag": HMAC(storeKey, "xpass invite tag v1\0" || key_id || "\0" || T)}`. It names nobody and holds no key.
+- `<id>.<random>.request`, written by the joiner: `nonce || AES-GCM(reqKey, nonce, {"recipient": R}, aad = "xpass invite request v1\0" || id)`. Each answer gets its own file.
+
+The inviting computer keeps `K`, the name and the expiry in `state/<profile>.invites.json`. `team approve` decrypts the requests: none means "not answered yet"; two or more distinct recipients mean the code leaked, and the invite is withdrawn with nobody added; one is shown and, once confirmed, added with `Reencrypt` (named in the member list). The invite's files are then deleted.
+
+The joiner keeps `K` and the invite in `state/<profile>.join.json` while waiting. Once its key decrypts the key file, it checks the tag against the store's `key_id` and its `prev` IDs (a rotation in between is fine), and refuses the store if none matches: a store that the person who made the invite never saw cannot be joined with it.
+
+What this gives:
+
+- Someone who can read the folder learns from it neither the joiner's public key nor anything to check a guess of the code against, except by running scrypt on the guess; there are 2^70 codes.
+- A request can only be made by someone holding the code. The joiner only accepts a store the code's creator knew the key of.
+- Someone who has the code **and** can write to the folder can answer it. If the real joiner answers too, `approve` sees two keys and refuses. If they answer first and the inviting member approves before the real joiner answers, they are in: the code must be sent privately, and `approve` shows the key so it can be compared with the one the joiner's `join` printed.
 
 ## Filenames
 
@@ -75,16 +132,18 @@ Locks are advisory file locks (`flock` on Unix, `LockFileEx` on Windows) and onl
 
 ## Changing recipients and rotating the store key
 
-`Reencrypt` (used by `recipients add/remove` and `rekey`) runs under the exclusive lock:
+`Reencrypt` (used by `recipients add/remove`, `rekey`, `team approve` and `team remove`) runs under the exclusive lock. The CLI applies the requested change (add or remove recipients) to the member list in the key file as loaded, not to the config's copy, so a member added elsewhere is not dropped by a computer that has not seen them yet.
 
 1. Read and verify every entry. Any failure aborts with nothing changed.
-2. Encrypt the key file for the new recipients and test-decrypt it, so the change cannot lock out the person running it.
+2. Encrypt the key file (with `gen` + 1, the new member list and, when rotating, the old `master` at the front of `prev`) for the new recipients and test-decrypt it, so the change cannot lock out the person running it.
 3. `BeforeWrite` hook: the CLI saves the new recipient list to the config (only now, so a refused change never touches it).
 4. Write every entry for the new recipients. When rotating, the names are new, so these are new files next to the old ones.
 5. `BeforeCommit` hook: when rotating, the CLI records `next_key_id` in the config, so either key is accepted from here on.
 6. **Commit point:** atomically replace `.xpass_key.enc`. Before it the old state is complete and readable; after it the new one is.
 7. When rotating, delete the old objects. After an interruption they remain as unreadable objects; `List` reports them and `prune` removes them.
-8. The CLI promotes `next_key_id` to `key_id`.
+8. The CLI promotes `next_key_id` to `key_id` and records the new `roster_gen`.
+
+If the process stops before the commit point, the key file still holds the old member list, and the next command brings the config's copy back in line with it; running the change again finishes it.
 
 Adding a recipient keeps the store key (names do not change). Removing one rotates it: a former recipient who kept the old key file could otherwise still derive filenames and compute entry MACs. Rotation does not make data they already copied unreadable.
 
@@ -161,6 +220,9 @@ Not defended against (each of these applies to `pass` too, as the table shows):
 
 - **Malware running as you.** It can wait for you to enter the passphrase, replace the `xpass` binary, or read your terminal. xpass does not use the OS keyring or biometrics because any same-user process could read what they unlock.
 - **A removed recipient's old copies.** Rotating the key stops them reading or forging anything new, not anything they already have.
+- **A removed recipient who can still write to the folder.** They know the old store key, so they can write a key file whose `prev` holds it and whose member list includes them; a computer that has not yet seen the real removal treats that as a rotation. It asks before accepting a list that adds someone it has not seen, but a computer that still lists them (because it missed the removal) does not ask. Removing their access to the folder is part of removing a member.
+- **Two changes of members at once.** Changes on different computers are not merged; the key file written last wins. Make one change at a time.
+- **Earlier store keys.** Members added after a rotation can read the earlier keys in `prev`. With an old copy of the store, those reveal its entry names; the contents stay encrypted to that copy's recipients.
 - **Copies made before a move to post-quantum keys.** Copies of an X25519 store taken earlier (sync history, Git, backups) stay X25519-encrypted; someone who later breaks X25519 can read them, including the old store key. The move rotates the store key, so this does not extend to anything written afterwards. Change the passwords that matter.
 - **Rollback of what this machine has not seen.** See "Rollback protection" for exactly what is and is not caught.
 - **Deletion.** Anyone with write access can delete entries or the whole store. Keep a backup.
@@ -193,5 +255,7 @@ So the threat "names visible on disk" is **not unique to xpass and not unsolvabl
 The security of both tools rests on the same two things: the strength of the key and passphrase, and the computer you type them on being trustworthy. If you need protection from malware running as you, no file-based manager can fully provide it. A separate machine or a hardware key that asks for a physical touch on every use (xpass's gpg backend supports one) is the practical answer.
 
 ## Compatibility
+
+The key file payload is version 2 (with the member list); version 1 payloads are still read and are rewritten as version 2 on the first change of members, after the user confirms. xpass releases from before member lists refuse a version 2 key file as "created by a newer xpass". Filenames and the entry envelope did not change.
 
 Format version 1 is not compatible with stores made before it (their key payload is a raw 32 bytes and entries have no MAC). `xpass` reports this and does not attempt to read them. The entry envelope has since moved to version 2 (adding the counter); version 1 envelopes are still read. A change to any construction above must bump the relevant version byte.

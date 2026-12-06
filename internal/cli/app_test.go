@@ -81,6 +81,10 @@ func (f *fakePrompter) Secret(label string) ([]byte, error) {
 	f.secrets = f.secrets[1:]
 	return s, nil
 }
+
+// Line takes its answers from the same queue as Secret.
+func (f *fakePrompter) Line(label string) ([]byte, error) { return f.Secret(label) }
+
 func (f *fakePrompter) Confirm(msg string) (bool, error) {
 	f.asked = append(f.asked, msg)
 	if f.onConfirm != nil {
@@ -118,6 +122,8 @@ type harness struct {
 	scheduled []scheduled
 	// editor is run for `edit`; it receives the path of the temp file.
 	editor func(path string) error
+	// joinWait runs while `join` waits to be approved.
+	joinWait func()
 
 	// realPrompter keeps the App's own prompter selection (terminal or
 	// pinentry) instead of the fake one.
@@ -167,6 +173,8 @@ func (h *harness) app() *App {
 	if h.realPrompter {
 		a.Prompt = terminalPrompter{}
 	}
+	a.PollInterval = time.Millisecond
+	a.joinWait = h.joinWait
 	a.ShellPID = func() int { return h.shellPID }
 	a.StartAgent = h.startAgent
 	if h.exec != nil {

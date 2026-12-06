@@ -17,7 +17,7 @@ A command-line password manager in the spirit of [pass](https://www.passwordstor
 - Detects tampered, swapped, rolled-back and resurrected entries
 - Built-in [age](https://age-encryption.org) encryption with a passphrase-protected **post-quantum** key (ML-KEM-768 + X25519), or **gpg** (including YubiKey and smartcards); older X25519 stores move over with [`xpass pq switch`](docs/user-guide.md#moving-to-post-quantum-keys)
 - Profiles (`personal`, `work`), several recipients per store, key rotation
-- **Shared team stores**: `keygen` makes your key, `init` creates the store for everyone's public keys, `join` connects the others
+- **Shared team stores**: invite members with a one-time code (`team invite`, `join`, `team approve`); the store keeps its own member list, so every computer follows changes
 - `show`, `pw` (password only), `generate`, `add`, `edit`, `set` (one field, or the notes), `cp`/`mv` (entries or whole folders), `find`, and clipboard copy that clears itself
 - Optional **per-terminal unlock**, so you are not asked for the passphrase on every command, and an optional **passphrase window** (pinentry) instead of the terminal
 - macOS and Linux (Windows builds, with fewer features; see [platform support](docs/user-guide.md#13-platform-support))
@@ -49,15 +49,16 @@ Try it without touching your real setup: `xpass -p sandbox init --dir ./sandbox`
 
 ## Using it as a team
 
-A store can have many recipients, so a team can share one store without sharing a password. Everyone's private key stays on their own computer; only the encrypted store folder is synced.
+A store can have many members, so a team can share one store without sharing a password. Everyone's private key stays on their own computer; only the encrypted store folder is synced, and the member list travels inside it.
 
 ```bash
-xpass -p team keygen                                          # everyone: make your key, send the public key to the lead
-xpass -p team init -d ~/Dropbox/Team age1pq1alice... age1pq1bob...  # the lead: create the store for all public keys
-xpass -p team join -d ~/Dropbox/Team age1pq1alice... age1pq1bob...  # the others, once the folder has synced
+xpass -p acme init -d ~/Dropbox/Team       # the lead: create the store
+xpass -p acme team invite Bob              # the lead: print a one-time 7-word code; send it to Bob privately
+xpass -p acme join -d ~/Dropbox/Team       # Bob, once the folder has synced: type the code
+xpass -p acme team approve                 # the lead: add Bob; Bob's join finishes after the next sync
 ```
 
-Every recipient has the same power (there is no administrator), and removing someone rotates the store key. The [team setup guide](docs/team-setup.md) walks through the whole process, including adding and removing members.
+Every member has the same power (there is no administrator), other members' computers follow additions and removals by themselves, and removing someone rotates the store key. The [team setup guide](docs/team-setup.md) walks through the whole process.
 
 ## Documentation
 

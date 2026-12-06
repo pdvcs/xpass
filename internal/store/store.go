@@ -90,13 +90,19 @@ type Store struct {
 	keys        *keys
 	master      []byte // kept so the key file can be re-encrypted
 	recipients  []string
-	onKeyLoaded func(keyID string) error
+	body        keyBody // member list and earlier keys (zero for a version 1 store)
+	legacy      bool    // the key file is version 1
+	onKeyLoaded func(KeyInfo) error
 	lock        *fsutil.Lock
-	marks       Marks // nil: no rollback protection
+	marks       Marks             // nil: no rollback protection
+	names       map[string]string // member names for Init
 
 	// OnWait, if set, is called when a lock is not immediately available.
 	OnWait func()
 }
+
+// SetNames labels the members that Init records, by recipient.
+func (s *Store) SetNames(names map[string]string) { s.names = names }
 
 func NewStore(b backend.Backend, dataDir string, recipients []string) *Store {
 	return &Store{
@@ -158,7 +164,10 @@ func (s *Store) SetMarks(m Marks) { s.marks = m }
 // SetKeyCheck registers a callback run once the store key has been decrypted,
 // before it is used. Callers use it to compare the key's ID with a copy kept
 // outside the (possibly synced) data directory, so a swapped key file is noticed.
-func (s *Store) SetKeyCheck(fn func(keyID string) error) { s.onKeyLoaded = fn }
+//
+// The callback receives the member list too, so it can follow membership
+// changes made on other computers.
+func (s *Store) SetKeyCheck(fn func(KeyInfo) error) { s.onKeyLoaded = fn }
 
 // KeyID returns the public fingerprint of the store key. The key must be loaded.
 func (s *Store) KeyID() string {
@@ -222,7 +231,11 @@ func (s *Store) Init() error {
 		return err
 	}
 
-	payload := append([]byte{formatVersion}, master...)
+	body := keyBody{Gen: 1, Members: nextMembers(nil, s.recipients, s.names, time.Now())}
+	payload, err := encodeKeyPayload(master, body)
+	if err != nil {
+		return err
+	}
 	encrypted, err := s.backend.Encrypt(payload, s.recipients)
 	if err != nil {
 		return fmt.Errorf("failed to encrypt store key: %w", err)
@@ -235,7 +248,7 @@ func (s *Store) Init() error {
 		return err
 	}
 
-	s.keys, s.master = k, master
+	s.keys, s.master, s.body, s.legacy = k, master, body, false
 	if s.marks != nil {
 		return s.marks.Bind(k.id)
 	}
@@ -259,19 +272,22 @@ func (s *Store) Load() error {
 	if err != nil {
 		return fmt.Errorf("failed to decrypt store key: %w", err)
 	}
-	switch {
-	case len(payload) == masterLen:
-		return errors.New("this store uses an older, incompatible xpass format; create a new store with `xpass init`")
-	case len(payload) != 1+masterLen || payload[0] != formatVersion:
-		return errors.New("unsupported store format; was it created by a newer xpass?")
+	kp, err := decodeKeyPayload(payload)
+	clear(payload)
+	if err != nil {
+		return err
 	}
 
-	k, err := deriveKeys(payload[1:])
+	k, err := deriveKeys(kp.master)
 	if err != nil {
 		return err
 	}
 	if s.onKeyLoaded != nil {
-		if err := s.onKeyLoaded(k.id); err != nil {
+		info, err := s.keyInfo(k, kp)
+		if err != nil {
+			return err
+		}
+		if err := s.onKeyLoaded(info); err != nil {
 			return err
 		}
 	}
@@ -280,7 +296,11 @@ func (s *Store) Load() error {
 			return err
 		}
 	}
-	s.keys, s.master = k, append([]byte(nil), payload[1:]...)
+	s.keys, s.master, s.body, s.legacy = k, kp.master, kp.body, kp.legacy
+	if !kp.legacy {
+		// The member list in the key file is authoritative.
+		s.recipients = memberRecipients(kp.body.Members)
+	}
 	return nil
 }
 
@@ -678,6 +698,9 @@ type ReencryptOptions struct {
 	// BeforeCommit runs after all new objects are written and just before the
 	// key file is replaced, with the ID of the key that will be active.
 	BeforeCommit func(newKeyID string) error
+	// Names labels new members in the member list, by recipient. Members
+	// already in the list keep their name unless one is given here.
+	Names map[string]string
 }
 
 // Reencrypt rewrites every entry and the key file for new recipients, and
@@ -734,7 +757,24 @@ func (s *Store) Reencrypt(opts ReencryptOptions) (int, error) {
 		}
 	}
 
-	keyPayload := append([]byte{formatVersion}, master...)
+	body := keyBody{
+		Gen:     s.body.Gen + 1,
+		Members: nextMembers(s.body.Members, opts.Recipients, opts.Names, time.Now()),
+		Prev:    s.body.Prev,
+	}
+	if opts.Rotate {
+		// Carry the key being replaced, so other members can tell that this
+		// rotation was made by someone who held it.
+		body.Prev = append([][]byte{s.master}, s.body.Prev...)
+		if len(body.Prev) > maxPrevKeys {
+			body.Prev = body.Prev[:maxPrevKeys]
+		}
+	}
+	keyPayload, err := encodeKeyPayload(master, body)
+	if err != nil {
+		return 0, err
+	}
+	defer clear(keyPayload)
 	encryptedKey, err := s.backend.Encrypt(keyPayload, opts.Recipients)
 	if err != nil {
 		return 0, fmt.Errorf("failed to encrypt the store key: %w", err)
@@ -789,7 +829,7 @@ func (s *Store) Reencrypt(opts ReencryptOptions) (int, error) {
 	}
 
 	oldKeys := s.keys
-	s.keys, s.master, s.recipients = keys, master, opts.Recipients
+	s.keys, s.master, s.recipients, s.body, s.legacy = keys, master, opts.Recipients, body, false
 	if s.marks != nil {
 		var err error
 		if opts.Rotate {

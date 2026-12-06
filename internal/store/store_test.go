@@ -235,13 +235,13 @@ func TestKeyCheckCallback(t *testing.T) {
 
 	s2 := NewStore(fakeBackend{}, dir, nil)
 	var seen string
-	s2.SetKeyCheck(func(id string) error { seen = id; return nil })
+	s2.SetKeyCheck(func(info KeyInfo) error { seen = info.ID; return nil })
 	if err := s2.Load(); err != nil || seen != want {
 		t.Fatalf("Load = %v, callback saw %q want %q", err, seen, want)
 	}
 
 	s3 := NewStore(fakeBackend{}, dir, nil)
-	s3.SetKeyCheck(func(string) error { return errors.New("mismatch") })
+	s3.SetKeyCheck(func(KeyInfo) error { return errors.New("mismatch") })
 	if _, err := s3.Get("anything"); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("callback error not propagated: %v", err)
 	}

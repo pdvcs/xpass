@@ -230,8 +230,31 @@ func TestPQSwitchFinishesAfterCommit(t *testing.T) {
 
 	m := pubKeyRE.FindStringSubmatch(h.mustRun("pq", "keygen"))
 	cfg, _ := config.LoadConfig()
+	// Interrupt a switch just after its commit point: the store is now
+	// post-quantum, the config lists the new key, the key file still holds
+	// both identities and the pending file remains.
 	h.addLegacyProfile("t", dataDir, []string{m[1]}, cfg.Profiles["t"].KeyID)
-	h.mustRun("rekey", "--force") // the store is now post-quantum; pending remains
+	secret, _, err := backend.OpenKeyFile("t", mustKeyPath(t, "t"), h.prompt.Passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := backend.NewAgeBackendFromSecret(secret)
+	s := store.NewStore(b, dataDir, nil)
+	if err := s.Lock(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reencrypt(store.ReencryptOptions{Recipients: []string{m[1]}, Rotate: true, BeforeCommit: func(id string) error {
+		_, err := config.Update(func(c *config.Config) error {
+			p := c.Profiles["t"]
+			p.NextKeyID = id
+			c.Profiles["t"] = p
+			return nil
+		})
+		return err
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Unlock()
 
 	if out := h.mustRun("pq", "status"); !strings.Contains(out, "again to finish") {
 		t.Fatalf("status = %q", out)

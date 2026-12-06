@@ -348,6 +348,7 @@ A background agent holds the unlocked key and serves **only commands started dir
 
 | Command | Purpose |
 |---|---|
+| `xpass team [invite\|approve\|invites\|remove\|accept]` | Share a store: invite people with a one-time code, approve and remove them ([Teams](#teams-invites-and-the-member-list)) |
 | `xpass recipients [add\|remove ...]` | List or change who can decrypt ([section 9](#9-changing-who-can-decrypt)) |
 | `xpass rekey` | Replace the store key and re-encrypt everything |
 | `xpass passwd` | Change the passphrase of the profile's key file ([section 7](#changing-the-passphrase)) |
@@ -475,7 +476,10 @@ gpg_program = "/opt/homebrew/bin/gpg"           # optional: which gpg to run
 # Written by xpass, normally left alone:
 # key_id      = "..."   fingerprint of the store key, recorded on first use
 # next_key_id = "..."   present only while a key rotation is in progress
+# roster_gen  = 3       newest change of the store's member list seen here; an older key file is refused
 ```
+
+`recipients` is this computer's copy of the store's member list. Stores made by current xpass keep the list inside their encrypted key file, and xpass updates the copy here whenever it changes (see [Keeping computers consistent](#keeping-computers-consistent)).
 
 A `config.toml` written by a newer xpass (`version` higher than this one understands) is refused rather than misread. xpass writes `version = 2` once any age profile has post-quantum recipients, because xpass releases from before post-quantum keys cannot encrypt to them; they then stop with that message instead of failing in a confusing way. Upgrade xpass on every computer that uses the config. A broken file makes commands fail with a message naming the file; `xpass version` and `help` still work.
 
@@ -560,7 +564,26 @@ You have two choices.
 
 4. `xpass ls` and enter the same passphrase.
 
-**B. Give each computer its own key (recommended).** Then you can later cut off one computer without changing keys everywhere ([section 9](#9-changing-who-can-decrypt)).
+**B. Give each computer its own key (recommended).** Then you can later cut off one computer without changing keys everywhere ([section 9](#9-changing-who-can-decrypt)). An invite code does it without copying public keys around:
+
+1. On the **first** computer:
+
+   ```bash
+   xpass team invite laptop
+   ```
+
+   It prints a code of 7 words, usable once within 24 hours.
+2. Get the store folder to the new computer (sync or copy).
+3. On the **new** computer, connect to it and type the code when asked:
+
+   ```bash
+   xpass join --dir /path/to/the/synced/store
+   ```
+
+   It creates the new computer's key (choose a passphrase) and asks to join, then waits.
+4. On the first computer, run `xpass team approve`. Once the folder has synced, `join` on the new computer finishes by itself.
+
+[Teams: invites and the member list](#teams-invites-and-the-member-list) has the details. Without an invite it takes four steps:
 
 1. On the **new** computer, make a key:
 
@@ -586,10 +609,17 @@ You have two choices.
 
 ### Keeping computers consistent
 
-Each computer remembers the recipient list in **its own** `config.toml`, and uses it when it writes. So after you change recipients on one computer:
+The store keeps its own member list, inside its encrypted key file, so only someone who can open the store can change it. Every command reads it, encrypts what it writes to everyone on it, and brings the computer's copy in `config.toml` up to date. After a change on one computer, the next command on each other computer prints, for example:
 
-- **Added a recipient:** run `xpass recipients add NEWKEY` on the other computers too. It updates that computer's list and re-encrypts every entry for it, without changing the store key. Until you do, entries that computer writes cannot be read by the new recipient.
-- **Removed a recipient:** that rotated the store key. The other computers' next command stops with `the store key in ... does not match the one recorded`. If you know a rotation happened, edit `config.toml`: delete the `key_id = ...` line of the profile, and delete the removed key from `recipients`. The next command records the new key. **Only do this when you expect it**; the same message is what a swapped key file would cause.
+```text
+Team change in profile "team": + laptop (age1pq1qq8x7k...3hd0aq)
+```
+
+- **Added a recipient:** nothing to do on the other computers.
+- **Removed a recipient:** that replaced the store key. The other computers take over the new key on their own, because the new key file carries the old key and so shows it was made by someone who held it. If the new list also adds someone this computer has not seen, it asks first (without a terminal it stops and tells you to run `xpass team accept`).
+- A key file that cannot show this, or a member list older than one this computer has already seen, is refused: someone with access to the folder may have replaced it.
+
+Stores made before xpass kept a member list work as before until their members next change: the first `recipients add`, `recipients remove`, `rekey` or `team approve` asks once and then upgrades the key file. xpass releases from before member lists cannot open an upgraded store, so update xpass on every computer first. On such a store, until it is upgraded, run `xpass recipients add NEWKEY` on every computer after an addition, and after a removal edit `config.toml`: delete the `key_id = ...` line of the profile and the removed key from `recipients`. **Only do that when you expect a rotation**; the same message is what a swapped key file causes.
 
 ---
 
@@ -597,7 +627,7 @@ Each computer remembers the recipient list in **its own** `config.toml`, and use
 
 ```bash
 xpass recipients                       # list
-xpass recipients add RECIPIENT...      # let them decrypt everything
+xpass recipients add RECIPIENT...      # let them decrypt everything (--name NAME labels one in `xpass team`)
 xpass recipients remove RECIPIENT...   # stop encrypting to them, and rotate the store key
 xpass rekey                            # rotate the store key, same recipients
 xpass prune                            # clear leftovers of an interrupted change
@@ -611,10 +641,37 @@ Safeguards:
 
 - Everything is read and checked first; if any entry is damaged nothing is changed.
 - A change that would leave **you** unable to decrypt is refused.
-- There is a single commit point. If the process is interrupted, either the old state or the complete new state is in place; run `xpass rekey` to finish and `xpass prune` to clear leftovers.
+- Changes apply to the member list in the store as it is now, so a member added on another computer is never dropped because this computer had not seen them yet.
+- There is a single commit point. If the process is interrupted, either the old state or the complete new state is in place; run the same command again, and `xpass prune` to clear leftovers.
 - Every one of these asks for confirmation (`-f` to skip), and they wait for other xpass commands on the store to finish. An open `edit` session counts, and you are told if one is holding things up.
 
 `age` recipients must be post-quantum public keys (`age1pq1...`). For gpg, use key IDs or email addresses. A store that still uses X25519 keys must be moved before it can get new recipients (next section); `recipients remove` and `rekey` keep working on it.
+
+### Teams: invites and the member list
+
+```bash
+xpass team                              # list the members
+xpass team invite NAME [--expires 24h]  # make a one-time code for someone to join
+xpass team invites [--cancel NAME]      # invites made on this computer, or withdraw one
+xpass team approve [-f]                 # add the people who answered
+xpass team remove NAME|KEY... [-f]      # remove members (rotates the store key)
+xpass team accept                       # review a change that needs your confirmation
+xpass join -d DIR [--no-wait]           # on the new member's computer, with the code
+```
+
+Members can carry a name: `init --name NAME` names your own key when you create a store, `recipients add --name NAME` names a key you add, and invites name the person invited.
+
+**Inviting someone.** `xpass team invite Bob` prints a code of 7 words, such as `orbit-lemon-acid-tower-fringe-valve-hobby`. It is usable once, until it expires (24 hours by default; `--expires` from `1m` to `168h`). Send it to Bob privately, for example in a direct message or on a call.
+
+Once the store folder has synced to Bob's computer, Bob runs `xpass -p acme join -d ~/Dropbox/Team` and types the code. Separators can be spaces, `-`, `.` or `,`, case does not matter, and the first 4 letters of each word are enough. A built-in check catches typos. If the profile has no key yet, `join` creates one (Bob chooses its passphrase). It leaves a request in the folder and waits: Ctrl-C stops it, and running the same command later continues without the code. With `--no-wait` it asks and stops at once.
+
+You run `xpass team approve`. It shows each answer as `Add Bob (age1pq1...xyz8)?`; Bob's `join` printed the same key, so you can compare them if you like. After you confirm, Bob can read every entry. When the folder has synced, Bob's `join` finishes: it checks that the store is the one the invite was made for, so nobody compares key IDs by hand, then creates the profile. Every other member's computer picks up the new member by itself.
+
+If a code was answered from two different keys, it was seen by someone else: `approve` withdraws the invite, adds nobody for it and says so. Make a new one and send it more privately. The code and the folder are both needed to answer, so whoever sees the code must also be able to read the shared folder.
+
+**Removing someone.** `xpass team remove Bob` (by name, as `xpass team` lists it, or by public key) works like `recipients remove`: it rotates the store key, and the other members' computers take over the new key on their own. Also take away their access to the shared folder.
+
+Invites need the `age` backend.
 
 ### Moving to post-quantum keys
 
@@ -683,7 +740,7 @@ bank: this version (1) is older than the newest this machine has seen (2). It ma
 
 Run `xpass trust-current PATH` to accept it on purpose (`--all` for everything, after confirmation). It only accepts authentic entries. This protects entries **this computer has seen before**; a computer that never read an entry cannot know it was swapped.
 
-**Key pinning.** On first use each computer records the store key's fingerprint. If the key file in the store is later replaced, xpass refuses to continue.
+**Key pinning.** On first use each computer records the store key's fingerprint. If the key file in the store is later replaced, xpass refuses to continue, unless the new key file shows it was made by someone holding the old key (a member's rotation). An older member list put back is refused too.
 
 **Crash safety.** Entries and the config are written to a temporary file and renamed into place, so an interruption leaves the old or the new content, never half of one.
 
@@ -744,13 +801,22 @@ Messages are shown in part; look for the key words. `xpass info` (and `xpass inf
 | `warning: DIR is accessible by other users` | `chmod 700 DIR`. |
 | `path is too long` / `path must not ...` | See [Paths](#paths). |
 | `already exists; use --force to overwrite it` | There was no terminal to ask on. Add `--force`. |
-| `this needs confirmation; use --force when there is no terminal` | Same, for `recipients`, `rekey`, `prune`. |
+| `this needs confirmation; use --force when there is no terminal` | Same, for `recipients`, `rekey`, `prune`, `team`. |
 
 ### Keys and recipients
 
 | Message | Meaning and fix |
 |---|---|
-| `the store key in DIR does not match the one recorded for profile ...` | The key file in the store is not the one this computer pinned. If you rotated the key on another computer, delete `key_id` from the profile in `config.toml` ([section 8](#keeping-computers-consistent)). If you did not, treat it as tampering. |
+| `the store key in DIR does not match the one recorded for profile ...` | The key file in the store is not the one this computer pinned, and it does not show that it was made by someone who held that key. Rotations made by current xpass are taken over on their own, so treat this as tampering unless the store was re-created, or rotated by an older xpass ([section 8](#keeping-computers-consistent)). |
+| `Team change in profile "X": + Bob (...)` | Another member changed the member list. For your information; this computer is already up to date. |
+| `the member list in DIR is older than one this computer has already seen` | An old copy of the key file was put back. Ask your team. If you restored a backup on purpose, delete `roster_gen` from the profile in `config.toml`. |
+| `the store key ... was replaced and the new member list adds ...; run xpass team accept` | A rotation added someone this computer has not seen. Run `xpass team accept` in a terminal and check the change with your team. |
+| `upgrades the store so that it carries its own member list` | A question asked once, on the first change of members of an older store. Update xpass on every computer first ([section 8](#keeping-computers-consistent)). |
+| `there is no invite for this code` (from `join`) | A typo the check did not catch, the folder has not synced yet, or the invite was used, withdrawn or has expired. |
+| `the invite code does not check out` | A word is mistyped or out of order. |
+| `the code for X was used from more than one key, so it has leaked` (from `team approve`) | See [Teams](#teams-invites-and-the-member-list). Make a new invite. |
+| `the store at DIR is not the one the invite was made for` (from `join`) | The folder's store is not the one the invite belongs to. Do not use it; tell the member who invited you. |
+| `the invite expired ... before you were added` (from `join`) | Ask for a new invite. |
 | `the new recipients do not include a key you hold` | The change would lock you out. Include a key you can use. |
 | `a store needs at least one recipient` | You cannot remove everyone. |
 | `this store uses an older, incompatible xpass format` | Created by a development version. Create a new store with `xpass init`. |
@@ -810,7 +876,7 @@ Where something is "not run", the code is shared with macOS and covered by tests
 
 | Command | Does |
 |---|---|
-| `init [recipients...] [-b age\|gpg] [-d DIR]` | Create a profile and its store |
+| `init [recipients...] [-b age\|gpg] [-d DIR] [--name NAME]` | Create a profile and its store |
 | `add PATH [-u] [--url] [-m] [-f]` | Add an entry you type |
 | `generate PATH [-l N] [--no-symbols] [-u] [--url] [-c] [-f]` | Add a random password |
 | `show PATH [--field NAME] [-c] [--clear-after N]` | Print or copy an entry or field |
@@ -823,10 +889,12 @@ Where something is "not run", the code is shared with macOS and covered by tests
 | `set PATH --notes [--delete]` | Replace (from stdin) or remove the notes |
 | `rm PATH [-f]` | Delete an entry |
 | `cp SRC DST [-f]` / `mv SRC DST [-f]` | Copy or move an entry or prefix |
-| `recipients [add\|remove ...]` | List or change recipients |
+| `recipients [add [--name NAME]\|remove ...]` | List or change recipients |
+| `team`, `team invite NAME [--expires D]`, `team invites [--cancel NAME]`, `team approve [-f]`, `team remove NAME\|KEY... [-f]`, `team accept` | Members of a shared store, invite codes |
 | `keygen` | Create a key for a profile, no store |
 | `passwd` | Change the passphrase of the profile's key |
-| `join RECIPIENT... -d DIR [-b age\|gpg]` | Create a profile for an existing store |
+| `join -d DIR [--no-wait]` | Join an existing store with an invite code |
+| `join RECIPIENT... -d DIR [-b age\|gpg]` | Create a profile for an existing store, listing its recipients |
 | `rekey` | Rotate the store key |
 | `pq status`, `pq keygen`, `pq switch [RECIPIENT...] [-f]`, `pq adopt RECIPIENT... [--key-id ID]` | Move an X25519 store to post-quantum keys |
 | `prune` | Delete unreadable leftover objects |
@@ -854,8 +922,8 @@ Global flags: `-p, --profile NAME`, `-h, --help`, `-v, --version`.
 
 | Where | What |
 |---|---|
-| Config directory | `config.toml`, `.config.lock`, `keys/<profile>.txt`, `state/<profile>.json` (+ `.lock`); during and after a move to post-quantum keys also `keys/<profile>.pq-pending.txt` (until finished) and `keys/<profile>.x25519-retired.txt` |
-| Store folder | `.xpass_key.enc`, `objects/` (one file per entry), `.xpass.lock`, `.xpass.write.lock` |
+| Config directory | `config.toml`, `.config.lock`, `keys/<profile>.txt`, `state/<profile>.json` (+ `.lock`); `state/<profile>.invites.json` while invites made here are open, `state/<profile>.join.json` while a join by code waits; during and after a move to post-quantum keys also `keys/<profile>.pq-pending.txt` (until finished) and `keys/<profile>.x25519-retired.txt` |
+| Store folder | `.xpass_key.enc`, `objects/` (one file per entry), `.xpass.lock`, `.xpass.write.lock`; `.xpass-invites/` while invites are open |
 | Temporary | `xpass-edit-*` directory during `edit` (wiped), agent sockets while a terminal is unlocked |
 
 Agent sockets are in `$XDG_RUNTIME_DIR/xpass`, else the user cache directory's `xpass/agent`, else `$TMPDIR/xpass-<uid>`; always in a directory only you can enter.

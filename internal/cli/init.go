@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,6 +54,15 @@ Pass an existing age public key (or, for gpg, key IDs) to use your own keys.`,
 			if backendName == "age" {
 				if err := checkAgeRecipients(args); err != nil {
 					return err
+				}
+			}
+			name, _ := cmd.Flags().GetString("name")
+			if name != "" {
+				if err := validMemberName(name); err != nil {
+					return err
+				}
+				if len(args) > 1 {
+					return errors.New("--name labels your own key; with several recipients, name them later with `xpass recipients add --name` or leave them unnamed")
 				}
 			}
 
@@ -114,12 +124,15 @@ Pass an existing age public key (or, for gpg, key IDs) to use your own keys.`,
 				rollback()
 				return err
 			}
+			if name != "" {
+				s.SetNames(map[string]string{args[0]: name})
+			}
 			if err := s.Init(); err != nil {
 				rollback()
 				return fmt.Errorf("failed to initialize store: %w", err)
 			}
 			newProfile := a.Cfg.Profiles[a.Profile]
-			newProfile.KeyID = s.KeyID()
+			newProfile.KeyID, newProfile.RosterGen = s.KeyID(), s.Gen()
 			cfg, err := config.Update(func(c *config.Config) error {
 				if _, exists := c.Profiles[a.Profile]; exists {
 					return fmt.Errorf("profile %q was created by another xpass process in the meantime", a.Profile)
@@ -149,5 +162,6 @@ Pass an existing age public key (or, for gpg, key IDs) to use your own keys.`,
 	}
 	c.Flags().StringP("backend", "b", "age", "encryption backend to use (age or gpg)")
 	c.Flags().StringP("dir", "d", "", "directory to store passwords (default: <data home>/xpass/stores/<profile>)")
+	c.Flags().String("name", "", "your name in the store's member list (shown by `xpass team`)")
 	return c
 }

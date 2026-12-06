@@ -23,6 +23,8 @@ type Prompter interface {
 	Passphrase(msg string) ([]byte, error)
 	NewPassphrase() ([]byte, error)
 	Secret(label string) ([]byte, error)
+	// Line reads one visible line, such as an invite code.
+	Line(label string) ([]byte, error)
 	Confirm(msg string) (bool, error)
 }
 
@@ -31,6 +33,7 @@ type terminalPrompter struct{}
 func (terminalPrompter) Passphrase(msg string) ([]byte, error) { return prompt.Passphrase(msg) }
 func (terminalPrompter) NewPassphrase() ([]byte, error)        { return prompt.NewPassphrase() }
 func (terminalPrompter) Secret(label string) ([]byte, error)   { return prompt.Secret(label) }
+func (terminalPrompter) Line(label string) ([]byte, error)     { return prompt.Line(label) }
 func (terminalPrompter) Confirm(msg string) (bool, error)      { return prompt.Confirm(msg) }
 
 // App holds the state shared by all commands.
@@ -72,6 +75,11 @@ type App struct {
 	unlockedSecret string
 	// migrating silences the X25519 warning while `pq` commands run.
 	migrating bool
+
+	// PollInterval is how often `join` checks whether it was approved.
+	PollInterval time.Duration
+	// joinWait, if set, runs before each such check. Tests use it.
+	joinWait func()
 }
 
 func NewApp() *App {
@@ -84,6 +92,7 @@ func NewApp() *App {
 		Exec:          execProgram,
 		ShellPID:      os.Getppid,
 		StartAgent:    agent.Spawn,
+		PollInterval:  5 * time.Second,
 	}
 	a.NewBackend = a.defaultBackend
 	return a
@@ -154,6 +163,7 @@ func (a *App) Root() *cobra.Command {
 		a.statusCmd(),
 		a.infoCmd(),
 		a.pqCmd(),
+		a.teamCmd(),
 		a.shellCmd(),
 		a.agentCmd(),
 		a.transferCmd("cp", "Copy an entry or a whole prefix", false),
@@ -276,7 +286,7 @@ func (a *App) openStore(mode lockMode) (*store.Store, error) {
 	}
 	st.SetMarks(marks.Open(statePath))
 	st.OnWait = func() { fmt.Fprintln(a.Err, "waiting for another xpass process to finish...") }
-	st.SetKeyCheck(func(id string) error { return a.checkKey(p, id) })
+	st.SetKeyCheck(func(info store.KeyInfo) error { return a.checkKey(p, info) })
 
 	if mode != lockNone {
 		if err := st.Lock(mode == lockExclusive); err != nil {
@@ -285,42 +295,6 @@ func (a *App) openStore(mode lockMode) (*store.Store, error) {
 		a.locked = append(a.locked, st)
 	}
 	return st, nil
-}
-
-// checkKey compares the store key's fingerprint with the one recorded for the
-// profile, and records it the first time. During a key rotation either the
-// old or the new key is accepted.
-func (a *App) checkKey(p config.Profile, id string) error {
-	update := func(fn func(*config.Profile)) error {
-		cfg, err := config.Update(func(c *config.Config) error {
-			cur, ok := c.Profiles[a.Profile]
-			if !ok {
-				return fmt.Errorf("profile %q disappeared from the config", a.Profile)
-			}
-			fn(&cur)
-			c.Profiles[a.Profile] = cur
-			return nil
-		})
-		if err == nil {
-			a.Cfg = cfg
-		}
-		return err
-	}
-
-	switch {
-	case p.KeyID == "":
-		// First use on this machine: remember the key's fingerprint.
-		return update(func(q *config.Profile) { q.KeyID = id })
-	case id == p.KeyID:
-		return nil
-	case p.NextKeyID != "" && id == p.NextKeyID:
-		// A key rotation finished (or was interrupted after its commit point).
-		return update(func(q *config.Profile) { q.KeyID, q.NextKeyID = id, "" })
-	}
-	if p.Backend == "age" && !backend.AllPQ(p.Recipients) && storeIsPQ(p.DataDir) {
-		return fmt.Errorf("the store key in %s does not match the one recorded for profile %q, and the store now uses post-quantum keys: it was probably moved with `xpass pq switch` on another computer; run `xpass pq adopt` here (see `xpass pq status`)", p.DataDir, a.Profile)
-	}
-	return fmt.Errorf("the store key in %s does not match the one recorded for profile %q; the key file may have been replaced (if you re-created the store on purpose, remove key_id from the profile in the config file)", p.DataDir, a.Profile)
 }
 
 // warnIfLegacy warns that an age profile still uses X25519 keys. The age

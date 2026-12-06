@@ -85,6 +85,7 @@ func (p *pinentryPrompter) NewPassphrase() ([]byte, error) {
 }
 
 func (p *pinentryPrompter) Secret(label string) ([]byte, error) { return p.terminal.Secret(label) }
+func (p *pinentryPrompter) Line(label string) ([]byte, error)   { return p.terminal.Line(label) }
 func (p *pinentryPrompter) Confirm(msg string) (bool, error)    { return p.terminal.Confirm(msg) }
 
 func (p *pinentryPrompter) ask(o pinentry.Options, fallback func() ([]byte, error)) ([]byte, error) {

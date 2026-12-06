@@ -94,6 +94,19 @@ func Confirm(msg string) (bool, error) {
 	return false, nil
 }
 
+// Line reads one line, shown as it is typed, from the terminal, or from
+// stdin when stdin is not a terminal (so `echo CODE | xpass join` works).
+func Line(label string) ([]byte, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, label+": ")
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return nil, fmt.Errorf("no %s given", strings.ToLower(label))
+	}
+	return []byte(strings.TrimSpace(line)), nil
+}
+
 // Secret reads a non-empty secret. On a terminal it is read without echo and
 // must be entered twice; otherwise one line is read from stdin (so that
 // `echo pw | xpass add x` works). Spaces are preserved.

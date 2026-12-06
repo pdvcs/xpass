@@ -59,6 +59,9 @@ type Profile struct {
 	// NextKeyID is set only while the store key is being rotated; either the
 	// old or the new key is accepted until the rotation finishes.
 	NextKeyID string `toml:"next_key_id,omitempty"`
+	// RosterGen is the newest membership generation seen in the store's key
+	// file. A key file with a lower one is an old copy put back, and refused.
+	RosterGen uint64 `toml:"roster_gen,omitempty"`
 }
 
 // ConfigDir returns the directory holding config.toml and the key files.

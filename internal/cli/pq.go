@@ -330,7 +330,7 @@ func (a *App) pqSwitch(cmd *cobra.Command, args []string, force bool) error {
 	if err := a.confirm(msg, force); err != nil {
 		return err
 	}
-	if err := a.reencrypt(cmd, next, true); err != nil {
+	if err := a.reencrypt(cmd, recipientChange{set: next, rotate: true, force: force}); err != nil {
 		return err
 	}
 	if _, err := backend.FinalizeHybrid(keyPath); err != nil {
@@ -441,6 +441,9 @@ func (a *App) pqAdopt(cmd *cobra.Command, args []string, keyID string) error {
 			return fmt.Errorf("profile %q disappeared from the config", a.Profile)
 		}
 		cur.Recipients, cur.KeyID, cur.NextKeyID = args, newID, ""
+		if !s.Legacy() {
+			cur.Recipients, cur.RosterGen = s.Recipients(), s.Gen()
+		}
 		c.Profiles[a.Profile] = cur
 		return nil
 	})
